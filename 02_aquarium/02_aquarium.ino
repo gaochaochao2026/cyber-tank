@@ -14,7 +14,10 @@
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
 #include <time.h>
+#include <sys/time.h>
 #include <string.h>
+#include <esp_idf_version.h>
+#include "sntp.h"
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <LovyanGFX.hpp>
@@ -99,7 +102,8 @@ static float weatherLat = 0.0f, weatherLon = 0.0f, weatherTemp = 0.0f;
 static int weatherCode = 0;
 static bool weatherLocationValid = false, weatherValid = false;
 static bool weatherRequestFailed = false;
-static uint32_t lastLocationAttempt = 0, lastWeatherAttempt = 0, lastWeatherOk = 0;
+static const uint32_t NETWORK_INTERVAL_MS = 30UL * 60UL * 1000UL;
+static volatile bool ntpSyncReceived = false;
 
 struct WeatherDisplayState {
   bool valid;
@@ -126,18 +130,45 @@ static bool reportWeatherFailure() {
   return false;
 }
 
-static void connectWiFi() {
+static void onNtpTimeSync(struct timeval*) {
+  ntpSyncReceived = true;
+}
+
+static bool connectWiFi() {
   if (strlen(WIFI_SSID) == 0) {
     Serial.println("WiFi not configured; add credentials to secrets.h");
-    return;
+    return false;
   }
 
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
-  WiFi.setAutoReconnect(true);
+  WiFi.setAutoReconnect(false);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-  configTzTime("CST-8", "ntp.aliyun.com", "ntp.tencent.com", "pool.ntp.org");
-  Serial.println("Connecting to WiFi; time sync starts when connected");
+  Serial.println("Starting scheduled WiFi refresh");
+
+  uint32_t started = millis();
+  while (WiFi.status() != WL_CONNECTED &&
+         millis() - started < 20000UL) {
+    vTaskDelay(pdMS_TO_TICKS(250));
+  }
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.printf("WiFi connection failed, status=%d\n", (int)WiFi.status());
+    return false;
+  }
+
+  Serial.println("WiFi connected");
+  return true;
+}
+
+static void stopNetwork() {
+#if ESP_IDF_VERSION_MAJOR >= 5
+  if (esp_sntp_enabled()) esp_sntp_stop();
+#else
+  if (sntp_enabled()) sntp_stop();
+#endif
+  WiFi.disconnect(true, false);
+  WiFi.mode(WIFI_OFF);
+  Serial.println("WiFi off until next 30-minute refresh");
 }
 
 static bool locateWeather() {
@@ -230,7 +261,6 @@ static bool fetchWeather() {
   weatherCode = current["weather_code"].as<int>();
   weatherValid = true;
   weatherRequestFailed = false;
-  lastWeatherOk = millis();
   publishWeatherDisplay();
   Serial.printf("Weather updated: %.1f C, code=%d\n", weatherTemp, weatherCode);
   return true;
@@ -238,25 +268,34 @@ static bool fetchWeather() {
 
 static void weatherTask(void*) {
   for (;;) {
-    if (WiFi.status() == WL_CONNECTED) {
-      uint32_t now = millis();
-      if (!weatherLocationValid &&
-          (lastLocationAttempt == 0 || now - lastLocationAttempt >= 60000UL)) {
-        lastLocationAttempt = now;
-        if (!locateWeather()) {
-          vTaskDelay(pdMS_TO_TICKS(1000));
-          continue;
-        }
-      }
+    uint32_t cycleStarted = millis();
+    if (connectWiFi()) {
+      ntpSyncReceived = false;
+      sntp_set_time_sync_notification_cb(onNtpTimeSync);
+      configTzTime("CST-8", "ntp.aliyun.com", "ntp.tencent.com", "pool.ntp.org");
 
-      bool stale = !weatherValid || now - lastWeatherOk >= 900000UL;
-      if (weatherLocationValid && stale &&
-          (lastWeatherAttempt == 0 || now - lastWeatherAttempt >= 60000UL)) {
-        lastWeatherAttempt = now;
+      uint32_t syncStarted = millis();
+      while (!ntpSyncReceived && millis() - syncStarted < 15000UL) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+      }
+      Serial.println(ntpSyncReceived ? "NTP time synchronized" : "NTP sync timed out");
+
+      if (!weatherLocationValid) {
+        locateWeather();
+      }
+      if (weatherLocationValid) {
         fetchWeather();
       }
+    } else {
+      reportWeatherFailure();
     }
-    vTaskDelay(pdMS_TO_TICKS(1000));
+
+    stopNetwork();
+
+    uint32_t elapsed = millis() - cycleStarted;
+    if (elapsed < NETWORK_INTERVAL_MS) {
+      vTaskDelay(pdMS_TO_TICKS(NETWORK_INTERVAL_MS - elapsed));
+    }
   }
 }
 
@@ -315,10 +354,10 @@ static void drawOverlay() {
   if (display.valid) {
     snprintf(weatherText, sizeof(weatherText), "%.0f℃ %s",
              display.temperature, weatherLabel(display.code));
-  } else if (WiFi.status() != WL_CONNECTED) {
-    snprintf(weatherText, sizeof(weatherText), "等待网络");
   } else if (display.failed) {
     snprintf(weatherText, sizeof(weatherText), "天气获取失败");
+  } else if (WiFi.status() != WL_CONNECTED) {
+    snprintf(weatherText, sizeof(weatherText), "等待网络");
   } else {
     snprintf(weatherText, sizeof(weatherText), "天气获取中");
   }
@@ -339,7 +378,6 @@ void setup() {
   overlaySprite.setBuffer(frame, 240, 240, 16);
 
   tide::startTank(esp_random() & 65535);
-  connectWiFi();
   if (xTaskCreatePinnedToCore(weatherTask, "weather", 8192, nullptr, 1, nullptr, 0) != pdPASS) {
     Serial.println("Weather task creation failed");
     weatherRequestFailed = true;
