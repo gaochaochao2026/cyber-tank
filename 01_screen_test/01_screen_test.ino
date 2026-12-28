@@ -1,6 +1,6 @@
 // ===========================================================================
 //  Cyber Tank — 屏幕点亮测试
-//  ESP32-S3-N16R8 + 1.54" 240x240 ST7789 (SPI, 8 pin)
+//  ESP32-S3-N16R8 + 1.28" 240x240 GC9A01 圆屏 (SPI, 8 pin)
 //
 //  接线（屏幕 -> ESP32-S3）：
 //    VCC -> 3V3        GND -> GND
@@ -22,9 +22,9 @@
 // ---------------------------- 如果接线不同，只改这里 -----------------------
 #define TFT_SCLK      12
 #define TFT_MOSI      11
-#define TFT_CS        10
-#define TFT_DC         9
-#define TFT_RST        8
+#define TFT_CS         4
+#define TFT_DC        16
+#define TFT_RST       15
 #define TFT_SPI_HZ     40000000   // 花屏/闪烁就改成 20000000
 #define TFT_INVERT     true       // 颜色像底片就改成 false
 #define TFT_RGB_ORDER  false      // 红蓝反了就改成 true
@@ -33,7 +33,7 @@
 // ---------------------------------------------------------------------------
 
 class LGFX : public lgfx::LGFX_Device {
-  lgfx::Panel_ST7789 _panel;
+  lgfx::Panel_GC9A01 _panel;
   lgfx::Bus_SPI _bus;
 
  public:

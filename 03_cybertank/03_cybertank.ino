@@ -1,6 +1,6 @@
 // ===========================================================================
 //  Cyber Tank v3 — 鱼缸 + 手机控制 + 时间天气
-//  ESP32-S3-N16R8 + 1.54" 240x240 ST7789
+//  ESP32-S3-N16R8 + 1.28" 240x240 GC9A01 圆屏
 //
 //  鱼缸 AI 来自 army321/esp32-aquarium-lite（MIT）；当前画面为 3 条原创卡通
 //  小丑鱼、2 只海月水母、水草与珊瑚，黑底保持不变，气泡为独立粒子。
@@ -40,9 +40,9 @@
 // ----------------------------- 显示接线 -----------------------------
 #define TFT_SCLK      12
 #define TFT_MOSI      11
-#define TFT_CS        10
-#define TFT_DC         9
-#define TFT_RST        8
+#define TFT_CS         4
+#define TFT_DC        16
+#define TFT_RST       15
 #define TFT_SPI_HZ     40000000
 #define TFT_INVERT     true
 #define TFT_RGB_ORDER  false
@@ -50,7 +50,7 @@
 #define TFT_OFFSET_Y   0
 
 class LGFX : public lgfx::LGFX_Device {
-  lgfx::Panel_ST7789 _panel;
+  lgfx::Panel_GC9A01 _panel;
   lgfx::Bus_SPI _bus;
 
  public:

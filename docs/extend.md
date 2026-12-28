@@ -132,6 +132,23 @@ enum { MODE_FISH = 0, MODE_CLOCK = 1, MODE_FIREWORKS = 2,
 - 时区固定 CST-8，Open-Meteo 请求的时区固定 `Asia/Shanghai`。
 - 没有手动城市输入。
 
+### 给 `02_aquarium` 鱼缸画面加时间天气
+
+`02_aquarium/02_aquarium.ino` 会在鱼缸画面顶部叠加 NTP 日期、时间和星期，底部以简体中文显示当前温度和天气。文字透明合成到动画帧中，与背景一次刷新，避免单独绘字造成的闪烁或黑底遮挡。网络请求在后台任务执行，超时不会卡住动画。天气每 15 分钟更新一次，使用公网 IP 粗略定位；首次定位或天气请求失败时会每分钟重试。请求失败时屏幕显示“天气获取失败”，115200 波特率串口会输出定位或天气错误原因。
+
+1. 在 `02_aquarium` 文件夹新建本地 `secrets.h`，填入 2.4 GHz Wi-Fi 信息：
+
+   ```cpp
+   #define WIFI_SSID "你的WiFi名称"
+   #define WIFI_PASSWORD "你的WiFi密码"
+   ```
+
+   `secrets.h` 已被 `.gitignore` 忽略，不要把 Wi-Fi 密码提交到仓库。
+2. 除 LovyanGFX 外，安装 ArduinoJson 6；Wi-Fi、HTTPS 和 NTP 使用 ESP32 Arduino 核心自带库。
+3. 编译并烧录 `02_aquarium` 草图。时间使用中国标准时间；天气服务为 Open-Meteo，不需要 API Key。
+
+公网 IP 定位由 `ipwho.is` 提供，位置可能不准确；设备会向该服务和 Open-Meteo 发出网络请求。代码使用 HTTPS，但为避免 ESP32 上的证书配置依赖，当前不校验证书。
+
 如果要加手动城市：
 
 - 不要把某个人的家庭地址、精确经纬度硬编码进公开源码。
