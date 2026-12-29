@@ -1,6 +1,7 @@
 #pragma once
 #include "Feeding.h"
 #include "Clown.h"
+#include "Shark.h"
 namespace tide {
 // shared
 // Ease into each turn without discontinuities at the loop boundary.
@@ -40,9 +41,17 @@ inline float course(float p) {
   return p-.075f*sinf(2*p)+.08f*sinf(p+.6f)-.014f*cosf(strokeAngle(p)-.5f);
 }
 inline void stepTank(float dt) {
+  sharkScale = 1.0f;
   stepFlow(dt);
+  swimShark(dt);
   visitAnemone(dt);
   for(int i=0;i<3;i++) swimClown(i,dt);
+}
+// 鲨鱼单独展示模式：只推进水流（气泡/颗粒/相位）和鲨鱼本体，鲨鱼放大 1.35 倍。
+inline void stepSharkScene(float dt) {
+  sharkScale = 1.35f;
+  stepFlow(dt);
+  swimShark(dt);
 }
 inline void glider(float p) {
   float stroke=strokeAngle(p);

@@ -47,7 +47,10 @@ inline void moon(int a,float s) {
 inline void tank(float orbit) {
   float p=fmodf(2*orbit,6.2831853f);
   habitat(p);
+  // 蝠鲼在鱼缸最深处巡游（缩小到 0.6 倍），鲨鱼在水母身后、小丑鱼之下。
+  ink=1; manta(p, 0.6f);
   ink=2; moon(1,.79f);
+  ink=1; shark();
   ink=3;
   anemones(p,0);
 }

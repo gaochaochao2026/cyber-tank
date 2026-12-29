@@ -49,6 +49,25 @@
 #define TFT_ROTATION   0
 #define TFT_OFFSET_Y   0
 
+// 板载 RGB 状态灯（WS2812，GPIO48）：红=未联网，蓝=联网中，绿=联网成功
+#define RGB_LED_PIN 48
+static const uint8_t RGB_LED_LEVEL = 40;  // 亮度 0~255，取低值省电
+static uint8_t rgbLedState = 0xFF;        // 0=红 1=蓝 2=绿，0xFF=尚未点亮
+enum { LED_OFFLINE = 0, LED_CONNECTING = 1, LED_ONLINE = 2 };
+
+static void rgbLedSet(uint8_t state) {
+  if (state == rgbLedState) return;
+  rgbLedState = state;
+  static const uint8_t kColors[3][3] = {
+      {255, 0, 0}, {0, 0, 255}, {0, 255, 0},
+  };
+  const uint8_t* c = kColors[state];
+  neopixelWrite(RGB_LED_PIN,
+                (uint8_t)((uint32_t)c[0] * RGB_LED_LEVEL / 255),
+                (uint8_t)((uint32_t)c[1] * RGB_LED_LEVEL / 255),
+                (uint8_t)((uint32_t)c[2] * RGB_LED_LEVEL / 255));
+}
+
 class LGFX : public lgfx::LGFX_Device {
   lgfx::Panel_GC9A01 _panel;
   lgfx::Bus_SPI _bus;
@@ -102,7 +121,8 @@ static uint32_t frameCount = 0;
 static float cyclePos = 0.0f;
 static uint32_t bootMs = 0;
 
-enum { MODE_FISH = 0, MODE_CLOCK = 1, MODE_FIREWORKS = 2, MODE_GIF = 3, MODE_IMAGE = 4, MODE_CUSTOM = 5 };
+enum { MODE_FISH = 0, MODE_CLOCK = 1, MODE_FIREWORKS = 2, MODE_GIF = 3, MODE_IMAGE = 4, MODE_CUSTOM = 5,
+       MODE_SHARK = 6, MODE_JELLY = 7, MODE_MANTA = 8 };
 static int currentMode = MODE_FISH;
 static uint8_t displayRotation = TFT_ROTATION;
 static bool displayMirror = false;
@@ -140,6 +160,21 @@ static float weatherLon = 0.0f;
 static String locationName = "未设置";
 static String locationLabel = "AUTO";
 static bool weatherLocationValid = false;
+
+// 地址列表：最多 8 个，手机网页逐个搜索添加；时钟模式下 BOOT 双击切换，
+// 或开启自动轮播（LOCATION_AUTO_ROTATE_MS）。
+static const int LOCATION_MAX = 8;
+struct SavedLocation {
+  char name[48];
+  float lat;
+  float lon;
+};
+static SavedLocation savedLocations[LOCATION_MAX];
+static int savedLocationCount = 0;
+static int savedLocationIndex = 0;      // 当前使用的地址
+static bool locationAutoRotate = false;
+static uint32_t locationRotateAt = 0;
+static const uint32_t LOCATION_AUTO_ROTATE_MS = 30UL * 1000UL;
 
 static bool weatherValid = false;
 static float weatherTemp = 0.0f;
@@ -209,22 +244,48 @@ static int gifMsgState = 0;
 static uint32_t gifFrameCount = 0;
 static uint32_t gifFpsStart = 0;
 
-// 静态图片文件与显示
-static const char* IMAGE_PATH = "/tank.img";
+// 静态图片：最多 IMAGE_MAX_COUNT 张，存 /img0.img … /img11.img。
+// 旧版单张 /tank.img 启动时自动迁移到第一个空槽。
 static const char* IMAGE_TMP_PATH = "/tank.tmp2";
+static const char* IMAGE_LEGACY_PATH = "/tank.img";
 static const uint32_t IMAGE_MAX_BYTES = 4UL * 1024UL * 1024UL;
 static const int IMAGE_MAX_DIM = 2048;
+static const int IMAGE_MAX_COUNT = 12;
 static File imageUploadFile;
-static bool imageFileExists = false;
-static uint32_t imageFileSize = 0;
+struct ImageSlot {
+  bool exists;
+  uint32_t size;
+  int width;
+  int height;
+  uint8_t format; // 1=JPG, 2=PNG
+};
+static ImageSlot imageSlots[IMAGE_MAX_COUNT];
+static int imageCount = 0;
+static int imageIndex = 0;  // 当前显示的图片（指向 exists 的槽位），-1 表示没有图片
+static bool imageNeedsDraw = false;
 static bool imageUploadRejected = false;
 static bool imageUploadTooLarge = false;
 static bool imageUploadComplete = false;
 static uint32_t imageUploadBytes = 0;
-static int imageWidth = 0;
-static int imageHeight = 0;
-static uint8_t imageFormat = 0; // 1=JPG, 2=PNG
-static bool imageNeedsDraw = false;
+static String imagePathOf(int i) {
+  return String("/img") + String(i) + ".img";
+}
+static int imageFreeSlot() {
+  for (int i = 0; i < IMAGE_MAX_COUNT; ++i) if (!imageSlots[i].exists) return i;
+  return -1;
+}
+static int imageFirstExisting() {
+  for (int i = 0; i < IMAGE_MAX_COUNT; ++i) if (imageSlots[i].exists) return i;
+  return -1;
+}
+// 从 from 开始沿 dir 方向找下一张存在的图片（循环回到开头）。
+static int imageNextExisting(int from, int dir) {
+  for (int k = 1; k <= IMAGE_MAX_COUNT; ++k) {
+    int i = ((from + dir * k) % IMAGE_MAX_COUNT + IMAGE_MAX_COUNT) % IMAGE_MAX_COUNT;
+    if (imageSlots[i].exists) return i;
+  }
+  return -1;
+}
 
 // 手机手写自定义图 + 笔画回放
 static const char* CUSTOM_PATH = "/tank.draw";
@@ -308,24 +369,15 @@ static const char* modeName(int m) {
   if (m == MODE_GIF) return "GIF";
   if (m == MODE_IMAGE) return "图片";
   if (m == MODE_CUSTOM) return "自定义";
+  if (m == MODE_SHARK) return "鲨鱼";
+  if (m == MODE_JELLY) return "水母";
+  if (m == MODE_MANTA) return "蝠鲼";
   return "鱼缸";
 }
 
 static const char* weekdayName(int wd) {
-  static const char* names[] = {"SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"};
-  return (wd >= 0 && wd < 7) ? names[wd] : "---";
-}
-
-static const char* weatherLabel(int code) {
-  if (code == 0) return "CLEAR";
-  if (code <= 2) return "PARTLY CLOUDY";
-  if (code == 3) return "CLOUDY";
-  if (code == 45 || code == 48) return "FOG";
-  if (code >= 51 && code <= 57) return "DRIZZLE";
-  if ((code >= 61 && code <= 67) || (code >= 80 && code <= 82)) return "RAIN";
-  if ((code >= 71 && code <= 77) || (code >= 85 && code <= 86)) return "SNOW";
-  if (code >= 95) return "THUNDERSTORM";
-  return "WEATHER";
+  static const char* names[] = {"周日", "周一", "周二", "周三", "周四", "周五", "周六"};
+  return (wd >= 0 && wd < 7) ? names[wd] : "--";
 }
 
 static bool isRainCode(int code) {
@@ -361,6 +413,71 @@ static void loadLocation() {
   locationName = prefs.getString("locName", "未设置");
   locationLabel = prefs.getString("locLabel", "AUTO");
   weatherLocationValid = prefs.getBool("locValid", false);
+}
+
+// ----------------------------- 地址列表 -----------------------------
+static void loadSavedLocations() {
+  savedLocationCount = prefs.getUChar("locListCount", 0);
+  if (savedLocationCount > LOCATION_MAX) savedLocationCount = 0;
+  for (int i = 0; i < savedLocationCount; ++i) {
+    String key = "locList" + String(i);
+    String blob = prefs.getString(key.c_str(), "");
+    // blob 格式：name|lat|lon
+    int p1 = blob.indexOf('|');
+    int p2 = blob.lastIndexOf('|');
+    if (p1 < 0 || p2 <= p1) { savedLocationCount = i; break; }
+    strncpy(savedLocations[i].name, blob.substring(0, p1).c_str(), 47);
+    savedLocations[i].name[47] = 0;
+    savedLocations[i].lat = blob.substring(p1 + 1, p2).toFloat();
+    savedLocations[i].lon = blob.substring(p2 + 1).toFloat();
+  }
+  savedLocationIndex = 0;
+  locationAutoRotate = prefs.getBool("locRotate", false);
+  Serial.printf("Location list: %d saved, rotate=%s\n",
+                savedLocationCount, locationAutoRotate ? "on" : "off");
+}
+
+static void saveSavedLocations() {
+  prefs.putUChar("locListCount", (uint8_t)savedLocationCount);
+  for (int i = 0; i < savedLocationCount; ++i) {
+    String key = "locList" + String(i);
+    String blob = String(savedLocations[i].name) + "|" +
+                  String(savedLocations[i].lat, 4) + "|" +
+                  String(savedLocations[i].lon, 4);
+    prefs.putString(key.c_str(), blob);
+  }
+}
+
+// 切换到列表中的某个地址：更新当前坐标，清天气缓存触发重新获取。
+static void selectLocation(int idx) {
+  if (idx < 0 || idx >= savedLocationCount) return;
+  savedLocationIndex = idx;
+  locationName = savedLocations[idx].name;
+  locationLabel = "AUTO";
+  weatherLat = savedLocations[idx].lat;
+  weatherLon = savedLocations[idx].lon;
+  weatherLocationValid = true;
+  weatherValid = false;
+  lastWeatherOk = 0;
+  lastWeatherAttempt = 0;
+  locationRotateAt = millis() + LOCATION_AUTO_ROTATE_MS;
+  if (currentMode == MODE_CLOCK) lastClockDraw = 0;
+  Serial.printf("Location switched to %d: %s\n", idx, locationName.c_str());
+}
+
+// 下一个地址（循环）。列表为空时不动。
+static bool nextLocation() {
+  if (savedLocationCount == 0) return false;
+  selectLocation((savedLocationIndex + 1) % savedLocationCount);
+  return true;
+}
+
+// 时钟模式下的周期轮播；按键切换后重新计时。
+static void maybeRotateLocation() {
+  if (!locationAutoRotate || savedLocationCount < 2) return;
+  if (currentMode != MODE_CLOCK) return;
+  if ((int32_t)(millis() - locationRotateAt) < 0) return;
+  nextLocation();
 }
 
 // 用当前公网 IP 做省份级定位。移动网络的 IP 常被注册到运营商节点，
@@ -404,14 +521,16 @@ static bool locateByIP() {
   String region = doc["region"] | "";
   String city = doc["city"] | "";
   String country = doc["country"] | "";
-  if (region.length() == 0) region = city.length() ? city : country;
-  if (region.length() == 0) {
-    Serial.println("IP location: empty region");
+  // 国内 IP 时 ipwho.is 的 city 通常已经是“北京市”“郑州市”这种带市的名称，
+  // 有 city 就优先用它（比省级 region 更精确），否则退回 region/country。
+  String name = city.length() ? city : (region.length() ? region : country);
+  if (name.length() == 0) {
+    Serial.println("IP location: empty name");
     return false;
   }
 
-  locationName = region;
-  locationLabel = provinceLabelFromChinese(region);
+  locationName = name;
+  locationLabel = provinceLabelFromChinese(name);
   weatherLat = lat;
   weatherLon = lon;
   weatherLocationValid = true;
@@ -438,8 +557,15 @@ static void drawPrecipitation() {
   if (!rainDropsReady) initRainDrops();
 
   bool snow = isSnowCode(weatherCode);
-  bool heavy = weatherCode >= 61;
-  int count = heavy ? 80 : (snow ? 55 : 38);
+  // 雨的强度分三档：毛雨(51-57/80)、中雨(61/63/66/81)、大雨及以上(65/82/雷暴)。
+  bool drizzle = (weatherCode >= 51 && weatherCode <= 57) || weatherCode == 80;
+  bool heavy = weatherCode == 65 || weatherCode == 82 || weatherCode >= 95;
+  int count = snow ? (weatherCode >= 73 ? 55 : 38)
+                   : (drizzle ? 30 : (heavy ? 80 : 52));
+  // 小雨近垂直慢落，大雨斜且快；斜度用每条雨丝自己的 x 步长表达。
+  int maxSpeed = drizzle ? 7 : (heavy ? 14 : 10);
+  int maxLen = drizzle ? 8 : (heavy ? 15 : 12);
+  int slant = drizzle ? 1 : (heavy ? 3 : 2);
   uint16_t rainColor = heavy ? TFT_CYAN : (uint16_t)0x1B74;
 
   for (int i = 0; i < count; ++i) {
@@ -452,14 +578,16 @@ static void drawPrecipitation() {
       }
       screenSprite.fillCircle(d.x, d.y, 1, TFT_WHITE);
     } else {
+      if (d.speed > maxSpeed) d.speed = maxSpeed;
+      if (d.len > maxLen) d.len = maxLen;
       d.y += d.speed;
-      d.x -= (i % 3 == 0) ? 1 : 0;
-      if (d.x < -2) d.x += 244;
+      d.x -= (i % 3 == 0) ? slant : (slant > 1 ? 1 : 0);
+      if (d.x < -4) d.x += 244;
       if (d.y > 245) {
         d.y = -random(0, 25);
         d.x = random(0, 240);
       }
-      screenSprite.drawLine(d.x, d.y, d.x - 2, d.y + d.len, rainColor);
+      screenSprite.drawLine(d.x, d.y, d.x - slant, d.y + d.len, rainColor);
     }
   }
 }
@@ -483,6 +611,25 @@ static void drawCloud(int x, int y) {
   screenSprite.fillRect(x - 24, y + 2, 48, 12, TFT_LIGHTGREY);
 }
 
+// 雨丝数量/长度按强度分档：小雨 2 条短、中雨 3 条、大雨 5 条长。
+static void drawRainStreaks(int x, int y, int code) {
+  bool drizzle = (code >= 51 && code <= 57) || code == 80;
+  bool moderate = code == 81 || code == 61 || code == 63 || code == 66;
+  int n = drizzle ? 2 : (moderate ? 3 : 5);
+  int len = drizzle ? 7 : (moderate ? 10 : 14);
+  uint16_t color = drizzle ? (uint16_t)0x5F1F : TFT_CYAN;
+  int span = (n <= 2) ? 12 : (n == 3) ? 18 : 24;
+  for (int k = 0; k < n; ++k) {
+    int i = (n == 1) ? 0 : -span + k * (2 * span) / (n - 1);
+    screenSprite.drawLine(x + i, y + 20, x + i - 3, y + 20 + len, color);
+  }
+}
+
+static void drawLightning(int x, int y) {
+  screenSprite.fillTriangle(x - 6, y + 18, x + 6, y + 18, x - 2, y + 28, TFT_YELLOW);
+  screenSprite.fillTriangle(x - 2, y + 28, x + 6, y + 28, x + 2, y + 39, TFT_YELLOW);
+}
+
 static void drawWeatherIcon(int x, int y, int code) {
   if (code == 0) {
     drawSun(x, y);
@@ -497,15 +644,17 @@ static void drawWeatherIcon(int x, int y, int code) {
   if (code == 45 || code == 48) {
     for (int i = -2; i <= 2; ++i) screenSprite.drawLine(x - 22, y + 22 + i * 5, x + 22, y + 22 + i * 5, TFT_LIGHTGREY);
   } else if ((code >= 51 && code <= 57) || (code >= 61 && code <= 67) || (code >= 80 && code <= 82)) {
-    for (int i = -12; i <= 12; i += 12) screenSprite.drawLine(x + i, y + 20, x + i - 3, y + 30, TFT_CYAN);
+    drawRainStreaks(x, y, code);
   } else if ((code >= 71 && code <= 77) || (code >= 85 && code <= 86)) {
-    for (int i = -12; i <= 12; i += 12) {
+    int n = (code == 71 || code == 85) ? 2 : 3;  // 小雪 2 粒，中大雪 3 粒
+    for (int k = 0; k < n; ++k) {
+      int i = (n == 2) ? (k == 0 ? -12 : 12) : (k - 1) * 12;
       screenSprite.fillCircle(x + i, y + 22, 2, TFT_WHITE);
       screenSprite.fillCircle(x + i, y + 29, 2, TFT_WHITE);
     }
   } else if (code >= 95) {
-    screenSprite.fillTriangle(x - 6, y + 18, x + 6, y + 18, x - 2, y + 28, TFT_YELLOW);
-    screenSprite.fillTriangle(x - 2, y + 28, x + 6, y + 28, x + 2, y + 39, TFT_YELLOW);
+    drawLightning(x - 10, y);          // 左侧闪电
+    drawRainStreaks(x + 10, y, 65);    // 右侧大雨丝，云稍偏移让出闪电位置
   }
 }
 
@@ -597,53 +746,99 @@ static void updateClock() {
   // 雨/雪粒子在文字下方，做成真正的动态天气背景
   drawPrecipitation();
 
-  char dateBuf[40];
-  snprintf(dateBuf, sizeof(dateBuf), "%04d-%02d-%02d %s",
-           tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, weekdayName(tm.tm_wday));
-  screenSprite.setFont(&fonts::Font2);
+  // 雷暴：随机闪电——全屏叠加一帧淡白，再隔 1~6 秒随机来一下
+  if (weatherValid && weatherCode >= 95) {
+    static uint32_t nextFlashAt = 0;
+    static uint8_t flashFrames = 0;
+    uint32_t now = millis();
+    if (flashFrames > 0) {
+      --flashFrames;
+      for (int i = 0; i < 240 * 240; ++i) {
+        // 直接提亮 RGB565 的各通道，给整屏加一层淡白闪
+        uint16_t v = frame[i];
+        uint16_t r = (v >> 11) & 0x1F, g = (v >> 5) & 0x3F, b = v & 0x1F;
+        r += (31 - r) >> 2; g += (63 - g) >> 2; b += (31 - b) >> 2;
+        frame[i] = (r << 11) | (g << 5) | b;
+      }
+    } else if (now >= nextFlashAt) {
+      flashFrames = 2;  // 闪两帧（约 200ms）
+      nextFlashAt = now + random(1000, 6000);
+    }
+  }
+
+  // 日期 + 中文星期：数字用 Font4（比原来的 Font2 大），汉字用 efontCN_16，
+  // 手动计算总宽度让整行真正居中。
+  char dateBuf[16];
+  snprintf(dateBuf, sizeof(dateBuf), "%04d-%02d-%02d",
+           tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday);
+  const char* week = weekdayName(tm.tm_wday);
+  int dateW = (int)strlen(dateBuf) * 14;  // Font4 每字符 14px
+  int weekW = 16 * 2;                      // efontCN_16 全角 16px × 2 个汉字
+  int dateTotal = dateW + 6 + weekW;
+  int dateX = 120 - dateTotal / 2;
   screenSprite.setTextSize(1);
   screenSprite.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
-  screenSprite.drawCentreString(dateBuf, 120, 14, &fonts::Font2);
+  screenSprite.drawString(dateBuf, dateX, 34, &fonts::Font4);
+  screenSprite.drawString(week, dateX + dateW + 6, 34 + 5, &fonts::efontCN_16);
 
-  char timeBuf[8];
-  strftime(timeBuf, sizeof(timeBuf), "%H:%M", &tm);
+  // 时间：时:分:秒
+  char timeBuf[10];
+  strftime(timeBuf, sizeof(timeBuf), "%H:%M:%S", &tm);
   screenSprite.setFont(&fonts::Font4);
   screenSprite.setTextSize(2);
   screenSprite.setTextColor(TFT_CYAN, TFT_BLACK);
-  screenSprite.drawCentreString(timeBuf, 120, 38, &fonts::Font4);
+  screenSprite.drawCentreString(timeBuf, 120, 68, &fonts::Font4);
 
   if (!weatherValid) {
-    screenSprite.setFont(&fonts::Font2);
+    screenSprite.setFont(&fonts::efontCN_16);
     screenSprite.setTextSize(1);
     screenSprite.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
-    screenSprite.drawCentreString("WEATHER NOT READY", 120, 150, &fonts::Font2);
-    screenSprite.drawCentreString(locationLabel.c_str(), 120, 206, &fonts::Font2);
+    screenSprite.drawCentreString("天气未就绪", 120, 130, &fonts::efontCN_16);
+    screenSprite.drawCentreString(locationName.c_str(), 120, 178, &fonts::efontCN_16);
     screenSprite.pushSprite(0, 0);
     return;
   }
 
-  drawWeatherIcon(58, 128, weatherCode);
+  drawWeatherIcon(58, 148, weatherCode);
 
-  char tempBuf[16];
-  snprintf(tempBuf, sizeof(tempBuf), "%.0fC", weatherTemp);
+  // 温度：数字用 Font4 ×2（高约 48px），℃ 与数字同行平行放置：
+  // C 弧直径 24px（约数字高度一半），垂直中线与数字对齐，不是上标。
+  char tempNum[8];
+  snprintf(tempNum, sizeof(tempNum), "%.0f", weatherTemp);
+  // 四舍五入到 -0 时显示 0（-0.4℃ 不该显示成 “-0”）
+  if (strcmp(tempNum, "-0") == 0) strcpy(tempNum, "0");
+  int numW = (int)strlen(tempNum) * 28;  // Font4 × textSize 2
   screenSprite.setFont(&fonts::Font4);
   screenSprite.setTextSize(2);
   screenSprite.setTextColor(TFT_WHITE, TFT_BLACK);
-  screenSprite.drawCentreString(tempBuf, 160, 108, &fonts::Font4);
+  // ℃ 宽度：° 点区 10 + C 弧直径 24
+  int degW = 34;
+  int tempTotal = numW + 6 + degW;
+  int tempX = 168 - tempTotal / 2;
+  screenSprite.drawString(tempNum, tempX, 122, &fonts::Font4);
 
-  screenSprite.setFont(&fonts::Font2);
+  // ℃ 与数字垂直居中：数字中线 y = 122+24 = 146，C 弧圆心也在 146。
+  // ° 在 C 左上（° 在前的 ℃ 排式）。
+  int ccx = tempX + numW + 6 + 10 + 12;  // 6 间距 + ° 区 10 + C 半径 12
+  int ccy = 122 + 24;
+  for (int a = 35; a <= 325; ++a) {   // 开口朝右的 C（y 向下：90°=下、270°=上）
+    float rad = a * 0.0174533f;
+    for (int t = -1; t <= 1; ++t) {    // 3px 笔画
+      int px = ccx + (int)((12 + t) * cosf(rad));
+      int py = ccy + (int)((12 + t) * sinf(rad));
+      if (px >= 0 && px < 240 && py >= 0 && py < 240)
+        screenSprite.drawPixel(px, py, TFT_WHITE);
+    }
+  }
+  // °：小实心圆，C 左上方
+  int ox2 = ccx - 16, oy2 = ccy - 8;
+  screenSprite.fillCircle(ox2, oy2, 3, TFT_WHITE);
+
+  // 底部：中文地点，单独居中（不再拼湿度）
+  screenSprite.setFont(&fonts::efontCN_16);
   screenSprite.setTextSize(1);
-  screenSprite.setTextColor(TFT_WHITE, TFT_BLACK);
-  screenSprite.drawCentreString(weatherLabel(weatherCode), 120, 168, &fonts::Font2);
-
-  char hiLo[32];
-  snprintf(hiLo, sizeof(hiLo), "H %.0f   L %.0f", weatherTmax, weatherTmin);
-  screenSprite.drawCentreString(hiLo, 120, 194, &fonts::Font2);
-
-  char foot[64];
-  snprintf(foot, sizeof(foot), "%s   HUM %d%%", locationLabel.c_str(), weatherHumidity);
   screenSprite.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
-  screenSprite.drawCentreString(foot, 120, 216, &fonts::Font2);
+  screenSprite.drawCentreString(locationName.c_str(), 120, 194, &fonts::efontCN_16);
 
   screenSprite.pushSprite(0, 0);
 }
@@ -1088,30 +1283,47 @@ static int parseImageFile(const char* path, int& w, int& h) {
 }
 
 static void loadImageInfo() {
-  imageFileExists = false;
-  imageFileSize = 0;
-  imageFormat = 0;
-  imageWidth = 0;
-  imageHeight = 0;
-  if (!FFat.exists(IMAGE_PATH)) return;
+  imageCount = 0;
+  imageIndex = -1;
+  for (int i = 0; i < IMAGE_MAX_COUNT; ++i) {
+    imageSlots[i].exists = false;
+    imageSlots[i].size = 0;
+    imageSlots[i].width = 0;
+    imageSlots[i].height = 0;
+    imageSlots[i].format = 0;
+  }
 
-  File f = FFat.open(IMAGE_PATH, FILE_READ);
-  if (f) {
-    imageFileSize = f.size();
-    f.close();
+  // 旧版单张 /tank.img 迁移到第一个空槽，升级固件后图片不丢。
+  if (FFat.exists(IMAGE_LEGACY_PATH)) {
+    int slot = imageFreeSlot();
+    if (slot >= 0 && FFat.rename(IMAGE_LEGACY_PATH, imagePathOf(slot).c_str())) {
+      Serial.printf("Image: migrated legacy file to slot %d\n", slot);
+    } else {
+      FFat.remove(IMAGE_LEGACY_PATH);
+    }
   }
-  int w = 0, h = 0;
-  int fmt = parseImageFile(IMAGE_PATH, w, h);
-  if (fmt && w > 0 && h > 0 && w <= IMAGE_MAX_DIM && h <= IMAGE_MAX_DIM) {
-    imageFormat = (uint8_t)fmt;
-    imageWidth = w;
-    imageHeight = h;
-    imageFileExists = true;
-  } else {
-    Serial.println("Invalid image file, removing");
-    FFat.remove(IMAGE_PATH);
-    imageFileSize = 0;
+
+  for (int i = 0; i < IMAGE_MAX_COUNT; ++i) {
+    String path = imagePathOf(i);
+    if (!FFat.exists(path)) continue;
+    int w = 0, h = 0;
+    int fmt = parseImageFile(path.c_str(), w, h);
+    if (fmt && w > 0 && h > 0 && w <= IMAGE_MAX_DIM && h <= IMAGE_MAX_DIM) {
+      imageSlots[i].exists = true;
+      imageSlots[i].format = (uint8_t)fmt;
+      imageSlots[i].width = w;
+      imageSlots[i].height = h;
+      File f = FFat.open(path, FILE_READ);
+      imageSlots[i].size = f ? f.size() : 0;
+      if (f) f.close();
+      ++imageCount;
+    } else {
+      Serial.println("Invalid image file, removing");
+      FFat.remove(path);
+    }
   }
+  imageIndex = imageFirstExisting();
+  Serial.printf("Images loaded: %d\n", imageCount);
 }
 
 static void drawImageMessage(const char* line1, const char* line2) {
@@ -1127,14 +1339,16 @@ static void drawImageMessage(const char* line1, const char* line2) {
 
 static void showImageOnce() {
   imageNeedsDraw = false;
-  if (!imageFileExists) {
+  if (imageIndex < 0 || !imageSlots[imageIndex].exists) {
     drawImageMessage("NO IMAGE", "upload in phone");
     return;
   }
 
-  float scale = min(240.0f / imageWidth, 240.0f / imageHeight);
-  int tw = (int)roundf(imageWidth * scale);
-  int th = (int)roundf(imageHeight * scale);
+  const ImageSlot &slot = imageSlots[imageIndex];
+  String path = imagePathOf(imageIndex);
+  float scale = min(240.0f / slot.width, 240.0f / slot.height);
+  int tw = (int)roundf(slot.width * scale);
+  int th = (int)roundf(slot.height * scale);
   if (tw < 1) tw = 1;
   if (th < 1) th = 1;
   if (tw > 240) tw = 240;
@@ -1144,17 +1358,18 @@ static void showImageOnce() {
 
   screenSprite.fillScreen(TFT_BLACK);
   bool ok = false;
-  if (imageFormat == 1) {
-    ok = screenSprite.drawJpgFile(FFat, IMAGE_PATH, x, y, tw, th, 0, 0, scale, scale);
-  } else if (imageFormat == 2) {
-    ok = screenSprite.drawPngFile(FFat, IMAGE_PATH, x, y, tw, th, 0, 0, scale, scale);
+  if (slot.format == 1) {
+    ok = screenSprite.drawJpgFile(FFat, path.c_str(), x, y, tw, th, 0, 0, scale, scale);
+  } else if (slot.format == 2) {
+    ok = screenSprite.drawPngFile(FFat, path.c_str(), x, y, tw, th, 0, 0, scale, scale);
   }
   if (!ok) {
     Serial.println("Image draw failed");
     drawImageMessage("IMAGE ERROR", "check file");
   } else {
     screenSprite.pushSprite(0, 0);
-    Serial.printf("Image shown: %dx%d -> %dx%d\n", imageWidth, imageHeight, tw, th);
+    Serial.printf("Image %d/%d shown: %dx%d -> %dx%d\n",
+                  imageIndex + 1, imageCount, slot.width, slot.height, tw, th);
   }
 }
 
@@ -1169,9 +1384,10 @@ static void handleImageUpload() {
     imageUploadComplete = false;
     imageUploadTooLarge = false;
     imageUploadBytes = 0;
-    imageUploadRejected = imageFileExists || FFat.exists(IMAGE_PATH);
+    imageUploadRejected = (imageFreeSlot() < 0);
     if (imageUploadRejected) {
-      Serial.printf("Image upload rejected: already exists (%s)\n", upload.filename.c_str());
+      Serial.printf("Image upload rejected: all %d slots full (%s)\n",
+                    IMAGE_MAX_COUNT, upload.filename.c_str());
       return;
     }
     Serial.printf("Image upload start: %s (%u bytes)\n", upload.filename.c_str(), (unsigned)upload.totalSize);
@@ -1203,7 +1419,7 @@ static void handleImageUpload() {
 static void handleImageUploadDone() {
   if (imageUploadRejected) {
     server.send(409, "application/json; charset=utf-8",
-                "{\"ok\":false,\"error\":\"已有一张图片，请先删除\"}");
+                "{\"ok\":false,\"error\":\"图片已满 12 张，请先删除\"}");
     return;
   }
   if (imageUploadTooLarge) {
@@ -1233,40 +1449,74 @@ static void handleImageUploadDone() {
                 "{\"ok\":false,\"error\":\"图片尺寸不能超过 2048x2048\"}");
     return;
   }
-  if (FFat.exists(IMAGE_PATH)) {
+  int slot = imageFreeSlot();
+  if (slot < 0) {
     FFat.remove(IMAGE_TMP_PATH);
     server.send(409, "application/json; charset=utf-8",
-                "{\"ok\":false,\"error\":\"已有一张图片，请先删除\"}");
+                "{\"ok\":false,\"error\":\"图片已满 12 张，请先删除\"}");
     return;
   }
-  if (!FFat.rename(IMAGE_TMP_PATH, IMAGE_PATH)) {
+  String path = imagePathOf(slot);
+  if (!FFat.rename(IMAGE_TMP_PATH, path.c_str())) {
     FFat.remove(IMAGE_TMP_PATH);
     server.send(500, "application/json; charset=utf-8",
                 "{\"ok\":false,\"error\":\"保存失败\"}");
     return;
   }
 
-  imageFileExists = true;
-  imageFormat = (uint8_t)fmt;
-  imageWidth = w;
-  imageHeight = h;
-  File cf = FFat.open(IMAGE_PATH, FILE_READ);
-  imageFileSize = cf ? cf.size() : 0;
+  imageSlots[slot].exists = true;
+  imageSlots[slot].format = (uint8_t)fmt;
+  imageSlots[slot].width = w;
+  imageSlots[slot].height = h;
+  File cf = FFat.open(path, FILE_READ);
+  imageSlots[slot].size = cf ? cf.size() : 0;
   if (cf) cf.close();
-  imageNeedsDraw = true;
-  Serial.printf("Image uploaded: %u bytes, %dx%d fmt=%d\n",
-                (unsigned)imageFileSize, imageWidth, imageHeight, imageFormat);
+  ++imageCount;
+  if (imageIndex < 0) {
+    imageIndex = slot;
+    imageNeedsDraw = true;
+  }
+  Serial.printf("Image uploaded to slot %d: %u bytes, %dx%d fmt=%d (total %d)\n",
+                slot, (unsigned)imageSlots[slot].size, w, h, fmt, imageCount);
   server.send(200, "application/json; charset=utf-8", "{\"ok\":true}");
 }
 
 static void handleImageDelete() {
-  if (FFat.exists(IMAGE_PATH)) FFat.remove(IMAGE_PATH);
-  imageFileExists = false;
-  imageFileSize = 0;
-  imageFormat = 0;
-  imageWidth = 0;
-  imageHeight = 0;
-  imageNeedsDraw = true;
+  // all=1：清空全部图片；默认删除当前显示的那一张。
+  if (server.hasArg("all") && server.arg("all") == "1") {
+    for (int i = 0; i < IMAGE_MAX_COUNT; ++i) {
+      if (!imageSlots[i].exists) continue;
+      FFat.remove(imagePathOf(i));
+      imageSlots[i].exists = false;
+      imageSlots[i].size = 0;
+      imageSlots[i].width = 0;
+      imageSlots[i].height = 0;
+      imageSlots[i].format = 0;
+    }
+    imageCount = 0;
+    imageIndex = -1;
+    Serial.println("All images deleted");
+  } else {
+    if (imageIndex < 0 || !imageSlots[imageIndex].exists) {
+      server.send(404, "application/json; charset=utf-8",
+                  "{\"ok\":false,\"error\":\"没有可删除的图片\"}");
+      return;
+    }
+    int slot = imageIndex;
+    FFat.remove(imagePathOf(slot));
+    imageSlots[slot].exists = false;
+    imageSlots[slot].size = 0;
+    imageSlots[slot].width = 0;
+    imageSlots[slot].height = 0;
+    imageSlots[slot].format = 0;
+    --imageCount;
+    // 自动跳到下一张；没有下一张就退到剩余的任意一张。
+    int next = imageNextExisting(slot, 1);
+    if (next < 0) next = imageFirstExisting();
+    imageIndex = next;
+    Serial.printf("Image slot %d deleted, %d left\n", slot, imageCount);
+  }
+  if (currentMode == MODE_IMAGE) imageNeedsDraw = true;
   server.send(200, "application/json; charset=utf-8", "{\"ok\":true}");
 }
 
@@ -1925,15 +2175,15 @@ static void handleWifiReset() {
 }
 
 static void handleStatus() {
-  char buf[700];
-  snprintf(buf, sizeof(buf),
+  // 预留 8 个地址名（每个最多 ~48 字节转义后）的空间
+  char buf[1100];
+  int curImageSize = (imageIndex >= 0 && imageSlots[imageIndex].exists)
+                         ? (int)imageSlots[imageIndex].size : 0;
+  int n = snprintf(buf, sizeof(buf),
            "{\"mode\":\"%s\",\"modeId\":%d,\"ip\":\"%s\",\"uptime\":%lu,\"heap\":%u,"
            "\"locName\":\"%s\",\"gifExists\":%s,\"gifSize\":%u,"
-           "\"imageExists\":%s,\"imageSize\":%u,"
-           "\"customExists\":%s,\"customSize\":%u,"
-           "\"customStrokes\":%s,\"customStrokesSize\":%u,"
-           "\"customStrokesCount\":%u,\"customStrokesPoints\":%u,"
-           "\"rotation\":%u,\"mirror\":%s}",
+           "\"imageExists\":%s,\"imageSize\":%u,\"imageCount\":%d,\"imageIndex\":%d,"
+           "\"locCount\":%d,\"locIndex\":%d,\"locRotate\":%s,\"locNames\":[",
            modeName(currentMode), currentMode,
            WiFi.localIP().toString().c_str(),
            (unsigned long)((millis() - bootMs) / 1000),
@@ -1941,8 +2191,22 @@ static void handleStatus() {
            locationName.c_str(),
            gifFileExists ? "true" : "false",
            (unsigned)gifFileSize,
-           imageFileExists ? "true" : "false",
-           (unsigned)imageFileSize,
+           imageCount > 0 ? "true" : "false",
+           (unsigned)curImageSize,
+           imageCount,
+           imageIndex + 1,
+           savedLocationCount,
+           savedLocationIndex + 1,
+           locationAutoRotate ? "true" : "false");
+  for (int i = 0; i < savedLocationCount && n < (int)sizeof(buf) - 80; ++i) {
+    n += snprintf(buf + n, sizeof(buf) - n, "%s\"%s\"",
+                  i ? "," : "", savedLocations[i].name);
+  }
+  n += snprintf(buf + n, sizeof(buf) - n,
+           "],\"customExists\":%s,\"customSize\":%u,"
+           "\"customStrokes\":%s,\"customStrokesSize\":%u,"
+           "\"customStrokesCount\":%u,\"customStrokesPoints\":%u,"
+           "\"rotation\":%u,\"mirror\":%s}",
            customFileExists ? "true" : "false",
            (unsigned)customFileSize,
            customStrokesExists ? "true" : "false",
@@ -1951,6 +2215,7 @@ static void handleStatus() {
            (unsigned)customStrokesPoints,
            (unsigned)displayRotation,
            displayMirror ? "true" : "false");
+  (void)n;
   server.send(200, "application/json; charset=utf-8", buf);
 }
 
@@ -1980,12 +2245,13 @@ static void handleFeed() {
 }
 
 static void setMode(int m) {
-  if (m != MODE_FISH && m != MODE_CLOCK && m != MODE_FIREWORKS && m != MODE_GIF && m != MODE_IMAGE && m != MODE_CUSTOM) return;
+  if (m != MODE_FISH && m != MODE_CLOCK && m != MODE_FIREWORKS && m != MODE_GIF && m != MODE_IMAGE &&
+      m != MODE_CUSTOM && m != MODE_SHARK && m != MODE_JELLY && m != MODE_MANTA) return;
   if (m != MODE_GIF) stopGif();
   bool leavingCustom = (currentMode == MODE_CUSTOM && m != MODE_CUSTOM);
   if (leavingCustom) stopCustomReplay();
   currentMode = m;
-  if (m == MODE_FISH) lastFrame = millis();
+  if (m == MODE_FISH || m == MODE_SHARK || m == MODE_JELLY || m == MODE_MANTA) lastFrame = millis();
   if (m == MODE_CLOCK) lastClockDraw = 0;
   if (m == MODE_FIREWORKS) initFireworks();
   if (m == MODE_GIF) {
@@ -2037,11 +2303,33 @@ static void bootButtonTask(void* parameter) {
   }
 }
 
+// BOOT 循环顺序：鱼缸→鲨鱼→水母→蝠鲼→时间天气→烟花→GIF→图片→自定义
+static void advanceBootMode() {
+  static const int kBootCycle[] = {
+      MODE_FISH, MODE_SHARK, MODE_JELLY, MODE_MANTA,
+      MODE_CLOCK, MODE_FIREWORKS, MODE_GIF, MODE_IMAGE, MODE_CUSTOM};
+  int idx = 0;
+  for (int i = 0; i < 9; ++i) {
+    if (kBootCycle[i] == currentMode) { idx = i; break; }
+  }
+  setMode(kBootCycle[(idx + 1) % 9]);
+  Serial.printf("BOOT: mode %d\n", currentMode);
+}
+
 static void handleBootCommands() {
   if (bootNextModeRequested) {
     bootNextModeRequested = false;
-    setMode((currentMode + 1) % 6);
-    Serial.printf("BOOT single: mode %d\n", currentMode);
+    // 图片模式下单击 = 显示下一张（多于一张时）；只有一张或没有图片时仍是切换模式。
+    if (currentMode == MODE_IMAGE && imageCount > 1) {
+      int next = imageNextExisting(imageIndex, 1);
+      if (next >= 0 && next != imageIndex) {
+        imageIndex = next;
+        imageNeedsDraw = true;
+        Serial.printf("BOOT single: image %d/%d\n", imageIndex + 1, imageCount);
+        return;
+      }
+    }
+    advanceBootMode();
   }
   if (bootFeedRequested) {
     bootFeedRequested = false;
@@ -2050,8 +2338,14 @@ static void handleBootCommands() {
       composeFishFrame();
       lastFrame = millis();
       Serial.printf("BOOT double-click: feed %d\n", n);
+    } else if (currentMode == MODE_CLOCK && savedLocationCount > 1) {
+      // 时钟模式下双击 = 切换下一个地址的天气（多于一个地址时）。
+      nextLocation();
+    } else if (currentMode == MODE_IMAGE) {
+      // 图片模式单击已被占用，双击 = 切到下一个模式。
+      advanceBootMode();
     } else {
-      Serial.println("BOOT double-click ignored (not fish mode)");
+      Serial.println("BOOT double-click ignored (no action in this mode)");
     }
   }
 }
@@ -2062,7 +2356,8 @@ static void handleMode() {
     return;
   }
   int m = server.arg("m").toInt();
-  if (m != MODE_FISH && m != MODE_CLOCK && m != MODE_FIREWORKS && m != MODE_GIF && m != MODE_IMAGE && m != MODE_CUSTOM) {
+  if (m != MODE_FISH && m != MODE_CLOCK && m != MODE_FIREWORKS && m != MODE_GIF && m != MODE_IMAGE &&
+      m != MODE_CUSTOM && m != MODE_SHARK && m != MODE_JELLY && m != MODE_MANTA) {
     server.send(400, "application/json", "{\"error\":\"bad mode\"}");
     return;
   }
@@ -2126,6 +2421,230 @@ static void handleLocation() {
               "{\"ok\":false,\"error\":\"missing mode\"}");
 }
 
+// 天气模拟：把当前天气代码临时替换为指定值，立即在时间天气界面生效。
+// 15 分钟后（天气常规刷新周期）自动被真实数据覆盖；code=-1 立即恢复真实天气。
+static void handleWeatherSim() {
+  if (!server.hasArg("code")) {
+    server.send(400, "application/json; charset=utf-8",
+                "{\"ok\":false,\"error\":\"missing code\"}");
+    return;
+  }
+  int code = server.arg("code").toInt();
+  if (code == -1) {
+    weatherValid = false;
+    lastWeatherOk = 0;
+    lastWeatherAttempt = 0;
+    Serial.println("Weather sim cleared, refetching real weather");
+  } else {
+    weatherCode = code;
+    weatherValid = true;
+    lastWeatherOk = millis();      // 视为刚刷新，15 分钟内不被覆盖
+    lastWeatherAttempt = millis();  // 同时挡住 60 秒内的自动重取
+    Serial.printf("Weather sim: code=%d\n", code);
+  }
+  if (currentMode == MODE_CLOCK) lastClockDraw = 0;
+  char buf[96];
+  snprintf(buf, sizeof(buf), "{\"ok\":true,\"code\":%d}", code);
+  server.send(200, "application/json; charset=utf-8", buf);
+}
+
+// URL 编码（中文地名查询需要）
+static String urlEncode(const String& s) {
+  const char* hex = "0123456789ABCDEF";
+  String out;
+  out.reserve(s.length() * 3);
+  for (unsigned i = 0; i < s.length(); ++i) {
+    char c = s[i];
+    if (isalnum((unsigned char)c) || c == '-' || c == '_' || c == '.' || c == '~') {
+      out += c;
+    } else {
+      out += '%';
+      out += hex[(c >> 4) & 0xF];
+      out += hex[c & 0xF];
+    }
+  }
+  return out;
+}
+
+// 地名以某个 UTF-8 后缀结尾？市/区/县/旗/镇/乡/州/盟/街道 都是 3 字节。
+static bool endsWithSuffix(const String& s, const char* suffix) {
+  int sl = strlen(suffix);
+  return (int)s.length() >= sl && s.endsWith(suffix);
+}
+
+// 去掉末尾一级行政后缀（市/区/县/旗/镇/乡），返回去掉后的名字，没匹配返回空串。
+static String stripAdminSuffix(const String& s) {
+  static const char* suffixes[] = {"市", "区", "县", "旗", "镇", "乡"};
+  for (const char* suf : suffixes) {
+    if (endsWithSuffix(s, suf)) return s.substring(0, s.length() - strlen(suf));
+  }
+  return String();
+}
+
+// 向 geocoding API 查询一个候选名。返回 1=命中（出参已填），0=无结果，-1=网络/解析失败。
+static int geoQuery(const String& q, float& lat, float& lon, String& display) {
+  WiFiClientSecure client;
+  client.setInsecure();
+  HTTPClient http;
+  http.setTimeout(8000);
+  String url = "https://geocoding-api.open-meteo.com/v1/search?count=1&language=zh&name=" +
+               urlEncode(q);
+  if (!http.begin(client, url)) return -1;
+  int code = http.GET();
+  if (code != HTTP_CODE_OK) { http.end(); return -1; }
+  String payload = http.getString();
+  http.end();
+
+  DynamicJsonDocument doc(2048);
+  if (deserializeJson(doc, payload)) return -1;
+  JsonArray results = doc["results"];
+  if (results.isNull() || results.size() == 0) return 0;
+
+  JsonObject hit = results[0];
+  float la = hit["latitude"] | 0.0f;
+  float lo = hit["longitude"] | 0.0f;
+  if (la == 0.0f && lo == 0.0f) return 0;
+  String name = hit["name"] | "";
+  String admin1 = hit["admin1"] | "";
+  String disp = name;
+  if (admin1.length() && admin1 != name) disp += " " + admin1;
+  lat = la;
+  lon = lo;
+  display = disp;
+  return 1;
+}
+
+// 手动地点搜索：代理 Open-Meteo geocoding API。该 API 的中文地名库不带
+// “市/区/县”后缀（“郑州”能查到，“郑州市/管城区”查不到），所以依次尝试：
+// 原文 → 去掉末尾行政后缀 → “北京市海淀区”这类复合名取“市”后面的部分。
+static void handleLocationSearch() {
+  if (!server.hasArg("q")) {
+    server.send(400, "application/json; charset=utf-8",
+                "{\"ok\":false,\"error\":\"missing q\"}");
+    return;
+  }
+  String q = server.arg("q");
+  q.trim();
+  if (q.length() == 0 || q.length() > 32) {
+    server.send(400, "application/json; charset=utf-8",
+                "{\"ok\":false,\"error\":\"地名不能为空\"}");
+    return;
+  }
+
+  // 生成候选列表（最多 4 个，去重）
+  String candidates[4];
+  int nCand = 0;
+  candidates[nCand++] = q;
+  String stripped = stripAdminSuffix(q);
+  if (stripped.length() && stripped != q) candidates[nCand++] = stripped;
+  int cityPos = q.lastIndexOf("市");  // “北京市海淀区” → “海淀区”
+  if (cityPos >= 0) {
+    String tail = q.substring(cityPos + 3);
+    if (tail.length()) {
+      if (tail != q) candidates[nCand++] = tail;
+      String tailStripped = stripAdminSuffix(tail);
+      if (tailStripped.length() && tailStripped != tail) candidates[nCand++] = tailStripped;
+    }
+  }
+  if (nCand > 4) nCand = 4;
+
+  float lat = 0, lon = 0;
+  String display;
+  int found = 0;
+  for (int i = 0; i < nCand; ++i) {
+    int r = geoQuery(candidates[i], lat, lon, display);
+    if (r == 1) { found = 1; break; }
+    if (r < 0) {  // 网络层失败，继续试下一个候选意义不大，但多试一次也无妨
+      found = -1;
+      continue;
+    }
+  }
+  if (found != 1) {
+    if (found < 0) {
+      server.send(502, "application/json; charset=utf-8",
+                  "{\"ok\":false,\"error\":\"搜索服务不可用\"}");
+    } else {
+      server.send(404, "application/json; charset=utf-8",
+                  "{\"ok\":false,\"error\":\"未找到该地点，试试只输入核心名（如：海淀）\"}");
+    }
+    return;
+  }
+
+  // display 已在 geoQuery 中拼好（区县 + 上级地名）。
+  // 同名地址去重：已存在就切过去，不存在就加入列表尾部。
+  int existing = -1;
+  for (int i = 0; i < savedLocationCount; ++i) {
+    if (savedLocations[i].lat == lat && savedLocations[i].lon == lon) { existing = i; break; }
+  }
+  if (existing >= 0) {
+    selectLocation(existing);
+  } else {
+    if (savedLocationCount >= LOCATION_MAX) {
+      server.send(409, "application/json; charset=utf-8",
+                  "{\"ok\":false,\"error\":\"地址已满 8 个，请先删除\"}");
+      return;
+    }
+    strncpy(savedLocations[savedLocationCount].name, display.c_str(), 47);
+    savedLocations[savedLocationCount].name[47] = 0;
+    savedLocations[savedLocationCount].lat = lat;
+    savedLocations[savedLocationCount].lon = lon;
+    ++savedLocationCount;
+    saveSavedLocations();
+    selectLocation(savedLocationCount - 1);
+    // 单地址列表里保存的第一个地址也写入旧的当前定位字段，兼容老逻辑
+    saveLocation();
+  }
+  Serial.printf("Manual location: %s (%.2f, %.2f) [%d/%d]\n",
+                locationName.c_str(), lat, lon, savedLocationIndex + 1, savedLocationCount);
+
+  char buf[192];
+  snprintf(buf, sizeof(buf),
+           "{\"ok\":true,\"name\":\"%s\",\"lat\":%.4f,\"lon\":%.4f,\"count\":%d}",
+           locationName.c_str(), lat, lon, savedLocationCount);
+  server.send(200, "application/json; charset=utf-8", buf);
+}
+
+// 地址列表管理：删除 ?idx=、清空 ?all=1、轮播开关 ?rotate=0/1、切换 ?select=
+static void handleLocationList() {
+  if (server.hasArg("select")) {
+    int idx = server.arg("select").toInt();
+    if (idx < 0 || idx >= savedLocationCount) {
+      server.send(400, "application/json; charset=utf-8",
+                  "{\"ok\":false,\"error\":\"地址序号无效\"}");
+      return;
+    }
+    selectLocation(idx);
+  } else if (server.hasArg("delete")) {
+    int idx = server.arg("delete").toInt();
+    if (idx < 0 || idx >= savedLocationCount) {
+      server.send(400, "application/json; charset=utf-8",
+                  "{\"ok\":false,\"error\":\"地址序号无效\"}");
+      return;
+    }
+    for (int i = idx; i < savedLocationCount - 1; ++i) savedLocations[i] = savedLocations[i + 1];
+    --savedLocationCount;
+    if (savedLocationIndex >= savedLocationCount) savedLocationIndex = 0;
+    saveSavedLocations();
+    if (savedLocationCount > 0) selectLocation(savedLocationIndex);
+    Serial.printf("Location %d deleted, %d left\n", idx, savedLocationCount);
+  } else if (server.hasArg("all") && server.arg("all") == "1") {
+    savedLocationCount = 0;
+    savedLocationIndex = 0;
+    saveSavedLocations();
+    Serial.println("Location list cleared");
+  } else if (server.hasArg("rotate")) {
+    locationAutoRotate = (server.arg("rotate") == "1");
+    prefs.putBool("locRotate", locationAutoRotate);
+    locationRotateAt = millis() + LOCATION_AUTO_ROTATE_MS;
+    Serial.printf("Location auto rotate: %s\n", locationAutoRotate ? "on" : "off");
+  } else {
+    server.send(400, "application/json; charset=utf-8",
+                "{\"ok\":false,\"error\":\"缺少参数\"}");
+    return;
+  }
+  server.send(200, "application/json; charset=utf-8", "{\"ok\":true}");
+}
+
 static void startWeb() {
   if (webStarted) return;
   webStarted = true;
@@ -2136,6 +2655,9 @@ static void startWeb() {
   server.on("/api/mode", HTTP_GET, handleMode);
   server.on("/api/rotation", HTTP_GET, handleRotation);
   server.on("/api/location", HTTP_GET, handleLocation);
+  server.on("/api/location/search", HTTP_GET, handleLocationSearch);
+  server.on("/api/location/list", HTTP_GET, handleLocationList);
+  server.on("/api/weather/sim", HTTP_GET, handleWeatherSim);
   server.on("/api/gif/upload", HTTP_POST, handleGifUploadDone, handleGifUpload);
   server.on("/api/gif/delete", HTTP_POST, handleGifDelete);
   server.on("/api/image/upload", HTTP_POST, handleImageUploadDone, handleImageUpload);
@@ -2264,6 +2786,7 @@ static void connectWiFi() {
   }
 
   wifiRetrySta = true;
+  rgbLedSet(LED_CONNECTING);
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
   WiFi.setAutoReconnect(true);
@@ -2280,10 +2803,12 @@ static void connectWiFi() {
   if (WiFi.status() == WL_CONNECTED) {
     Serial.print("WiFi connected, IP=");
     Serial.println(WiFi.localIP());
+    rgbLedSet(LED_ONLINE);
     startWeb();
     startStaServices();
   } else {
     Serial.println("WiFi failed, starting setup AP and retrying in background");
+    rgbLedSet(LED_OFFLINE);
     startConfigAP();
     lastReconnect = millis();
   }
@@ -2292,6 +2817,7 @@ static void connectWiFi() {
 void setup() {
   Serial.begin(115200);
   delay(200);
+  rgbLedSet(LED_OFFLINE);
   randomSeed(esp_random());
   bootMs = millis();
 
@@ -2335,6 +2861,7 @@ void setup() {
   screenSprite.setBuffer(frame, 240, 240, 16);
 
   loadLocation();
+  loadSavedLocations();
 
   if (FFat.begin(true)) {
     gifFileExists = FFat.exists(GIF_PATH);
@@ -2347,10 +2874,9 @@ void setup() {
     }
     loadImageInfo();
     loadCustomInfo();
-    Serial.printf("FFat OK, GIF=%s (%u bytes), Image=%s (%u bytes %dx%d), Custom=%s (%u bytes)\n",
+    Serial.printf("FFat OK, GIF=%s (%u bytes), Image=%d张, Custom=%s (%u bytes)\n",
                   gifFileExists ? "yes" : "no", (unsigned)gifFileSize,
-                  imageFileExists ? "yes" : "no", (unsigned)imageFileSize,
-                  imageWidth, imageHeight,
+                  imageCount,
                   customFileExists ? "yes" : "no", (unsigned)customFileSize);
   } else {
     Serial.println("FFat mount failed");
@@ -2370,6 +2896,12 @@ void setup() {
 
 void loop() {
   bool staConnected = (WiFi.status() == WL_CONNECTED);
+
+  // RGB 状态灯：绿=已联网，蓝=后台重连中，红=未联网/配网模式
+  if (staConnected) rgbLedSet(LED_ONLINE);
+  else if (wifiRetrySta && !apConfigActive) rgbLedSet(LED_CONNECTING);
+  else rgbLedSet(LED_OFFLINE);
+
   if (staConnected) {
     if (!webStarted) {
       Serial.print("WiFi reconnected, IP=");
@@ -2395,9 +2927,11 @@ void loop() {
   }
 
   handleBootCommands();
+  maybeRotateLocation();
 
   if (currentMode == MODE_CLOCK) {
     uint32_t interval = hasPrecipitation() ? 100 : 1000;
+    // 雷暴时保持 100ms 刷新率，让闪电视觉上连贯（降水判断已含 >=95）
     if (lastClockDraw == 0 || millis() - lastClockDraw >= interval) {
       lastClockDraw = millis();
       updateClock();
@@ -2426,6 +2960,32 @@ void loop() {
 
   if (currentMode == MODE_CUSTOM) {
     updateCustom();
+    delay(1);
+    return;
+  }
+
+  // 鲨鱼 / 水母 / 蝠鲼单独动态展示（来自 02_aquarium 的场景）。
+  if (currentMode == MODE_SHARK || currentMode == MODE_JELLY || currentMode == MODE_MANTA) {
+    uint32_t now = millis();
+    uint32_t dt = now - lastFrame;
+    if (dt < 33) {
+      delay(1);
+      return;
+    }
+    lastFrame = now;
+
+    uint32_t step = (dt > 100) ? 100 : dt;
+    if (currentMode == MODE_SHARK) tide::stepSharkScene(step * 0.001f);
+    cyclePos += step / 24000.0f;
+    if (cyclePos >= 1.0f) cyclePos -= 1.0f;
+
+    int ray = (currentMode == MODE_SHARK) ? 4 : (currentMode == MODE_JELLY) ? 0 : 1;
+    tide::render(ray, cyclePos);
+    for (int i = 0; i < 240 * 240; ++i) {
+      frame[i] = tide::colors[tide::light[i]];
+    }
+    if (currentMode == MODE_SHARK) tide::drawFood(frame);
+    tft.pushImage(0, 0, 240, 240, frame);
     delay(1);
     return;
   }

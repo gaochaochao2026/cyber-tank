@@ -22,6 +22,12 @@ static int guest = -1, nest = 0;
 static float visitIn = 0, stay = 0;
 static int rngState = 1;
 static float facing = 0;
+// 鲨鱼状态（从 02_aquarium 移植，见 Shark.h）。
+static float sharkYaw = 0, sharkSpine = 0, sharkTail = 0;
+static float sharkBeat = 0, sharkPitch = 0, sharkDrive = 0;
+static float sharkVX = 0, sharkVY = 0;
+static float sharkSpin = 0, sharkArc = 0, sharkRest = 0;
+static int sharkSide = 1, sharkTarget = -1;
 static float bellClock[2];
 static float pursuit[2];
 static float bellVX[2];
@@ -44,6 +50,10 @@ inline float limitTo(float x, float lo, float hi) {
 inline void startTank(int seed) {
   rngState = seed & 65535;
   facing = 0;
+  sharkYaw = 0; sharkSpine = 0; sharkTail = 0; sharkSide = 1;
+  sharkBeat = 0; sharkPitch = 0; sharkDrive = .6f;
+  sharkVX = 16; sharkVY = 0; sharkSpin = 0; sharkArc = 0;
+  sharkRest = 0; sharkTarget = -1;
   guest = -1;
   nest = 0;
   stay = 0;

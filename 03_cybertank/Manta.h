@@ -2,9 +2,11 @@
 #include "Light.h"
 namespace tide {
 // shared
-inline void manta(float p) {
+// scale：局部坐标系缩放，缩到 0.6 左右适合放进鱼缸当背景层。
+inline void manta(float p, float scale = 1.0f) {
   float flap=3*p, turn=.51f*cosf(p)-.23f;
   pose(119+14*sinf(p),108+13*sinf(2*p+.4f)+5*cosf(flap),turn);
+  co*=scale; si*=scale;
   move(0,32);
   for(int k=1;k<=36;k++) {
     float u=k/36.f;

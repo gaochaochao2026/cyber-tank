@@ -45,6 +45,25 @@
 #define TFT_ROTATION   0
 #define TFT_OFFSET_Y   0
 
+// 板载 RGB 状态灯（WS2812，GPIO48）：红=未联网，蓝=联网中，绿=联网成功
+#define RGB_LED_PIN 48
+static const uint8_t RGB_LED_LEVEL = 40;  // 亮度 0~255，取低值省电
+static uint8_t rgbLedState = 0xFF;        // 0=红 1=蓝 2=绿，0xFF=尚未点亮
+enum { LED_OFFLINE = 0, LED_CONNECTING = 1, LED_ONLINE = 2 };
+
+static void rgbLedSet(uint8_t state) {
+  if (state == rgbLedState) return;
+  rgbLedState = state;
+  static const uint8_t kColors[3][3] = {
+      {255, 0, 0}, {0, 0, 255}, {0, 255, 0},
+  };
+  const uint8_t* c = kColors[state];
+  neopixelWrite(RGB_LED_PIN,
+                (uint8_t)((uint32_t)c[0] * RGB_LED_LEVEL / 255),
+                (uint8_t)((uint32_t)c[1] * RGB_LED_LEVEL / 255),
+                (uint8_t)((uint32_t)c[2] * RGB_LED_LEVEL / 255));
+}
+
 class LGFX : public lgfx::LGFX_Device {
   lgfx::Panel_GC9A01 _panel;
   lgfx::Bus_SPI _bus;
@@ -97,6 +116,13 @@ static uint32_t lastReport = 0;
 static uint32_t frameCount = 0;
 static float cyclePos = 0.0f;
 static uint32_t accRenderUs = 0, accConvertUs = 0, accPushUs = 0;
+static const uint8_t BOOT_BUTTON_PIN = 0;
+static const uint32_t BUTTON_DEBOUNCE_MS = 35;
+static int backgroundMode = 2;
+static uint8_t backgroundIndex = 0;
+static bool buttonRawState = HIGH;
+static bool buttonStableState = HIGH;
+static uint32_t buttonChangedAt = 0;
 
 static float weatherLat = 0.0f, weatherLon = 0.0f, weatherTemp = 0.0f;
 static int weatherCode = 0;
@@ -135,8 +161,10 @@ static void onNtpTimeSync(struct timeval*) {
 }
 
 static bool connectWiFi() {
+  rgbLedSet(LED_CONNECTING);
   if (strlen(WIFI_SSID) == 0) {
     Serial.println("WiFi not configured; add credentials to secrets.h");
+    rgbLedSet(LED_OFFLINE);
     return false;
   }
 
@@ -153,10 +181,12 @@ static bool connectWiFi() {
   }
   if (WiFi.status() != WL_CONNECTED) {
     Serial.printf("WiFi connection failed, status=%d\n", (int)WiFi.status());
+    rgbLedSet(LED_OFFLINE);
     return false;
   }
 
   Serial.println("WiFi connected");
+  rgbLedSet(LED_ONLINE);
   return true;
 }
 
@@ -168,6 +198,7 @@ static void stopNetwork() {
 #endif
   WiFi.disconnect(true, false);
   WiFi.mode(WIFI_OFF);
+  rgbLedSet(LED_OFFLINE);
   Serial.println("WiFi off until next 30-minute refresh");
 }
 
@@ -366,10 +397,33 @@ static void drawOverlay() {
   overlaySprite.drawCentreString(weatherText, 120, 203, &fonts::efontCN_16);
 }
 
+static void handleBackgroundButton(uint32_t now) {
+  bool reading = digitalRead(BOOT_BUTTON_PIN);
+  if (reading != buttonRawState) {
+    buttonRawState = reading;
+    buttonChangedAt = now;
+  }
+
+  if (now - buttonChangedAt >= BUTTON_DEBOUNCE_MS &&
+      reading != buttonStableState) {
+    buttonStableState = reading;
+    if (buttonStableState == LOW) {
+      static const uint8_t modes[] = {2, 0, 1, 3};
+      static const char* names[] = {"Fish tank", "Jellyfish", "Manta ray", "Guppy"};
+      backgroundIndex = (backgroundIndex + 1) % 4;
+      backgroundMode = modes[backgroundIndex];
+      Serial.printf("Background: %s\n", names[backgroundIndex]);
+    }
+  }
+}
+
 void setup() {
   Serial.begin(115200);
   delay(300);
 
+  rgbLedSet(LED_OFFLINE);
+  pinMode(BOOT_BUTTON_PIN, INPUT_PULLUP);
+  buttonRawState = buttonStableState = digitalRead(BOOT_BUTTON_PIN);
   tft.init();
   tft.setRotation(TFT_ROTATION);
   tft.setSwapBytes(true);
@@ -378,6 +432,7 @@ void setup() {
   overlaySprite.setBuffer(frame, 240, 240, 16);
 
   tide::startTank(esp_random() & 65535);
+  tide::startReef(esp_random() & 65535);
   if (xTaskCreatePinnedToCore(weatherTask, "weather", 8192, nullptr, 1, nullptr, 0) != pdPASS) {
     Serial.println("Weather task creation failed");
     weatherRequestFailed = true;
@@ -391,6 +446,7 @@ void setup() {
 
 void loop() {
   uint32_t now = millis();
+  handleBackgroundButton(now);
   uint32_t dt = now - lastFrame;
   if (dt < 33) {
     delay(1);
@@ -399,13 +455,14 @@ void loop() {
   lastFrame = now;
 
   uint32_t step = (dt > 100) ? 100 : dt;
-  tide::stepTank(step * 0.001f);
+  if (backgroundMode == 3) tide::stepReef(step * 0.001f);
+  else tide::stepTank(step * 0.001f);
 
   cyclePos += step / 24000.0f;
   if (cyclePos >= 1.0f) cyclePos -= 1.0f;
 
   uint32_t t0 = micros();
-  tide::render(2, cyclePos);
+  tide::render(backgroundMode, cyclePos);
   uint32_t t1 = micros();
   for (int i = 0; i < 240 * 240; ++i) {
     frame[i] = tide::colors[tide::light[i]];

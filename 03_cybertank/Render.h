@@ -8,6 +8,7 @@ inline void render(int ray,float cycle) {
   erase();
   float p=cycle*6.2831853f;
   if(ray==2) { tank(p); return; }
+  if(ray==4) { ink=-1; palette(1); plankton(p); shark(); return; }
   ink=-1; palette(ray);
   plankton(p);
   if(ray) manta(p); else jelly(p);

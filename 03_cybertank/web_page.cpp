@@ -25,7 +25,7 @@ h1{margin:16px 0 0;font-size:34px;line-height:1;letter-spacing:3px;color:#eaffff
 .segbtn{width:100%;border:0;border-radius:13px;padding:14px 6px;background:transparent;color:var(--muted);font:inherit;font-size:14px;font-weight:600;cursor:pointer;box-shadow:none;transition:.2s;white-space:nowrap}
 .segbtn.on{color:#fff;background:linear-gradient(180deg,rgba(103,232,255,.13),rgba(103,232,255,.035));box-shadow:inset 0 0 0 1px rgba(103,232,255,.3),0 0 20px rgba(103,232,255,.06)}
 .segbtn:active{transform:scale(.985)}
-#feedCard,#locCard,#gifCard,#imageCard,#customCard{display:none}
+#feedCard,#locCard,#gifCard,#imageCard,#customCard,#weatherSimCard{display:none}
 .action{width:100%;border:1px solid rgba(255,106,213,.32);border-radius:16px;padding:15px 16px;background:rgba(255,106,213,.055);color:#ffe1fb;font:inherit;font-size:15px;font-weight:600;cursor:pointer;transition:.2s}
 .action:active{transform:scale(.985)}
 .action:hover{border-color:rgba(255,106,213,.55)}
@@ -37,7 +37,7 @@ h1{margin:16px 0 0;font-size:34px;line-height:1;letter-spacing:3px;color:#eaffff
 .danger{width:100%;border:1px solid rgba(255,90,90,.35);border-radius:16px;padding:14px 16px;background:rgba(255,70,70,.06);color:#ffd6d6;font:inherit;font-size:14px;font-weight:600;cursor:pointer;transition:.2s}
 .danger:hover{border-color:rgba(255,110,110,.6)}
 input[type=file]{width:100%;background:rgba(255,255,255,.03);color:#cfeff7;border:1px solid rgba(105,213,255,.22);border-radius:12px;padding:11px 12px;font:inherit;font-size:12px;margin-bottom:10px}
-#gifDelete,#imageDelete{margin-top:10px}
+#gifDelete,#imageDelete,#imageDeleteAll{margin-top:10px}
 .previewCard canvas{display:block;width:100%;max-width:240px;height:auto;aspect-ratio:1/1;margin:0 auto;border-radius:18px;border:1px solid rgba(105,213,255,.18);background:#000;box-shadow:0 0 28px rgba(103,232,255,.08)}
 .rotateTools{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
 #drawCanvas{display:block;width:100%;max-width:240px;height:auto;aspect-ratio:1/1;margin:0 auto 12px;border-radius:18px;border:1px solid rgba(105,213,255,.22);background:#000;touch-action:none;cursor:crosshair}
@@ -70,6 +70,9 @@ input[type=file]{width:100%;background:rgba(255,255,255,.03);color:#cfeff7;borde
       <button id="m3" class="segbtn" onclick="setMode(3)">GIF</button>
       <button id="m4" class="segbtn" onclick="setMode(4)">图片</button>
       <button id="m5" class="segbtn" onclick="setMode(5)">自定义</button>
+      <button id="m6" class="segbtn" onclick="setMode(6)">鲨鱼</button>
+      <button id="m7" class="segbtn" onclick="setMode(7)">水母</button>
+      <button id="m8" class="segbtn" onclick="setMode(8)">蝠鲼</button>
     </div>
   </div>
   <div class="card previewCard" id="previewCard">
@@ -92,8 +95,36 @@ input[type=file]{width:100%;background:rgba(255,255,255,.03);color:#cfeff7;borde
   </div>
   <div class="card" id="locCard">
     <div class="lochead"><span>天气定位</span><b id="locName">--</b></div>
-    <button class="provincebtn" onclick="setProvince()">重新定位省份（IP）</button>
-    <p class="hint">省份由当前公网 IP 自动识别；已关闭城市查询。</p>
+    <div id="locSearchWrap" style="margin-bottom:10px">
+      <input id="locSearchInput" type="text" placeholder="输入地名，如：海淀区 / 郑州 / 天津市" style="width:100%;background:rgba(255,255,255,.03);color:#cfeff7;border:1px solid rgba(105,213,255,.22);border-radius:12px;padding:11px 12px;font:inherit;font-size:14px">
+      <button class="provincebtn" onclick="searchLocation()" style="margin-top:8px">添加到地址列表</button>
+    </div>
+    <div id="locListWrap" style="display:none;margin-bottom:10px">
+      <div class="lochead"><span>地址列表</span><b id="locListState"></b></div>
+      <div id="locList"></div>
+      <div class="rotateTools" style="margin-top:8px">
+        <button class="toolbtn" onclick="locRotate(!pageLocRotate)"><span id="locRotateBtn">开启轮播</span></button>
+        <button class="toolbtn" onclick="locListAction('all=1','清空全部地址？')">清空列表</button>
+      </div>
+      <p class="hint">时钟模式下 BOOT 双击切换下一个地址；开启轮播后每 30 秒自动切换。</p>
+    </div>
+    <button class="provincebtn" onclick="setProvince()">重新按 IP 自动定位</button>
+    <p class="hint">支持“海淀区”“海淀”“北京市海淀区”等写法，自动匹配；最多 8 个。个别重名区县（如“朝阳区”）默认取第一个结果。</p>
+  </div>
+  <div class="card" id="weatherSimCard">
+    <div class="lochead"><span>天气模拟</span><b>演示用</b></div>
+    <div class="rotateTools">
+      <button class="toolbtn" onclick="simWeather(0)">晴</button>
+      <button class="toolbtn" onclick="simWeather(2)">多云</button>
+      <button class="toolbtn" onclick="simWeather(3)">阴</button>
+      <button class="toolbtn" onclick="simWeather(45)">雾</button>
+      <button class="toolbtn" onclick="simWeather(61)">小雨</button>
+      <button class="toolbtn" onclick="simWeather(65)">大雨</button>
+      <button class="toolbtn" onclick="simWeather(73)">雪</button>
+      <button class="toolbtn" onclick="simWeather(95)">雷暴</button>
+    </div>
+    <button class="danger" onclick="simWeather(-1)">恢复真实天气</button>
+    <p class="hint">点一下立即在屏幕上显示对应天气效果；约 15 分钟后自动被真实天气覆盖，也可点“恢复”立即刷新回真实数据。</p>
   </div>
   <div class="card" id="gifCard">
     <div class="lochead"><span>GIF</span><b id="gifState">检查中…</b></div>
@@ -111,7 +142,8 @@ input[type=file]{width:100%;background:rgba(255,255,255,.03);color:#cfeff7;borde
       <button class="provincebtn" onclick="uploadImage()">上传图片</button>
     </div>
     <button id="imageDelete" class="danger" onclick="deleteImage()" style="display:none">删除当前图片</button>
-    <p class="hint">只能保存一张；支持 JPG/PNG，最大 4MB、2048×2048，会自动缩放到 240×240。</p>
+    <button id="imageDeleteAll" class="danger" onclick="deleteImageAll()" style="display:none">清空全部图片</button>
+    <p class="hint">最多 12 张；支持 JPG/PNG，最大 4MB、2048×2048，会自动缩放到 240×240。BOOT 键在图片模式下单击看下一张、双击切模式。</p>
   </div>
   <div class="card" id="rotateCard">
     <div class="lochead"><span>旋转镜像</span><b id="rotationState">0°</b></div>
@@ -172,12 +204,19 @@ async function sendOrientation(r,m){try{const res=await fetch('/api/rotation?r='
 function setRotation(v){return sendOrientation(v,mirror)}
 function toggleMirror(){return sendOrientation(rotation,!mirror)}
 async function setProvince(){toast('正在按 IP 定位省份…');try{const r=await fetch('/api/location?mode=auto',{cache:'no-store'});const j=await r.json();if(!r.ok||!j.ok)throw 0;toast('定位：'+j.name);refresh()}catch(e){toast('IP 定位失败，保留当前地点');refresh()}}
+async function simWeather(c){try{const r=await fetch('/api/weather/sim?code='+c,{cache:'no-store'});if(!r.ok)throw 0;toast(c<0?'正在恢复真实天气':'已切换模拟天气');refresh()}catch(e){toast('切换失败')}}
+async function searchLocation(){const q=$('locSearchInput').value.trim();if(!q){toast('请输入地名');return}toast('正在搜索…');try{const r=await fetch('/api/location/search?q='+encodeURIComponent(q),{cache:'no-store'});const j=await r.json();if(!r.ok||!j.ok)throw 0;toast('已添加：'+j.name);$('locSearchInput').value='';refresh()}catch(e){toast('搜索失败，请换个名字')}}
+let pageLocRotate=false;
+async function locRotate(on){try{const r=await fetch('/api/location/list?rotate='+(on?1:0),{cache:'no-store'});if(!r.ok)throw 0;toast(on?'已开启自动轮播（30秒）':'已关闭轮播');refresh()}catch(e){toast('设置失败')}}
+async function locListAction(q,msg){if(msg&&!confirm(msg))return;try{const r=await fetch('/api/location/list?'+q,{cache:'no-store'});if(!r.ok)throw 0;toast('已更新');refresh()}catch(e){toast('操作失败')}}
+function renderLocList(count,index,names){const wrap=$('locList');wrap.innerHTML='';$('locListState').textContent=count+' 个';for(let i=0;i<count;i++){const div=document.createElement('div');div.style.cssText='display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid rgba(105,213,255,.08)';const cur=i===index-1;const name=document.createElement('span');name.textContent=(i+1)+'. '+names[i];name.style.cssText='flex:1;font-size:13px;color:'+(cur?'#67e8ff':'#cfeff7')+(cur?';font-weight:700':'');const use=document.createElement('button');use.textContent=cur?'当前':'切换';use.className='toolbtn';use.style.cssText='padding:6px 10px;font-size:12px';use.onclick=()=>locListAction('select='+i);const del=document.createElement('button');del.textContent='删';del.className='toolbtn';del.style.cssText='padding:6px 10px;font-size:12px;color:#ffd6d6';del.onclick=()=>locListAction('delete='+i,'删除 '+names[i]+' ？');div.appendChild(name);div.appendChild(use);div.appendChild(del);wrap.appendChild(div)}}
 function uploadGif(){const f=$('gifFile').files[0];if(!f){toast('请选择 GIF 文件');return}if(gifUploading)return;if(f.size>4*1024*1024){toast('GIF 超过 4MB，不能上传');return}gifUploading=true;const r=new FileReader();r.onload=()=>{const b=new Uint8Array(r.result);if(b.length<10){gifUploading=false;toast('不是有效 GIF');return}const sig=String.fromCharCode(b[0],b[1],b[2],b[3],b[4],b[5]);if(sig!=='GIF87a'&&sig!=='GIF89a'){gifUploading=false;toast('不是有效 GIF');return}const w=b[6]|(b[7]<<8),h=b[8]|(b[9]<<8);if(w>240||h>240){gifUploading=false;toast('GIF 尺寸是 '+w+'×'+h+'，超过 240×240，请先缩小再上传');return}startGifUpload(f)};r.onerror=()=>{gifUploading=false;toast('读取文件失败')};r.readAsArrayBuffer(f.slice(0,10))}
 function startGifUpload(f){toast('上传中…');const fd=new FormData();fd.append('file',f);const xhr=new XMLHttpRequest();xhr.open('POST','/api/gif/upload');xhr.timeout=60000;xhr.upload.onprogress=e=>{if(e.lengthComputable)$('gifState').textContent='上传中 '+Math.round(e.loaded/e.total*100)+'%'};xhr.onload=()=>{gifUploading=false;if(xhr.status===200){toast('GIF 已保存');$('gifFile').value='';refresh()}else{let e='上传失败';try{const j=JSON.parse(xhr.responseText);if(j.error)e=j.error}catch(_){}toast(e);refresh()}};xhr.onerror=()=>{gifUploading=false;toast('上传失败，检查连接');refresh()};xhr.ontimeout=()=>{gifUploading=false;toast('上传超时，请重试');refresh()};xhr.send(fd)}
 async function deleteGif(){if(!confirm('删除当前 GIF？'))return;try{const r=await fetch('/api/gif/delete',{method:'POST',cache:'no-store'});const j=await r.json();if(!r.ok||!j.ok)throw 0;toast('已删除');refresh()}catch(e){toast('删除失败')}}
 function uploadImage(){const f=$('imageFile').files[0];if(!f){toast('请选择图片');return}if(imageUploading)return;if(f.size>4*1024*1024){toast('图片超过 4MB，不能上传');return}if(f.type&&!/^image\/(jpeg|jpg|png)$/.test(f.type)){toast('只支持 JPG/PNG');return}imageUploading=true;const url=URL.createObjectURL(f);const img=new Image();img.onload=()=>{URL.revokeObjectURL(url);const w=img.naturalWidth,h=img.naturalHeight;if(w>2048||h>2048){imageUploading=false;toast('图片尺寸是 '+w+'×'+h+'，超过 2048×2048，请先缩小');return}startImageUpload(f)};img.onerror=()=>{URL.revokeObjectURL(url);imageUploading=false;toast('不是有效 JPG/PNG')};img.src=url}
 function startImageUpload(f){toast('上传中…');const fd=new FormData();fd.append('file',f);const xhr=new XMLHttpRequest();xhr.open('POST','/api/image/upload');xhr.timeout=60000;xhr.upload.onprogress=e=>{if(e.lengthComputable)$('imageState').textContent='上传中 '+Math.round(e.loaded/e.total*100)+'%'};xhr.onload=()=>{imageUploading=false;if(xhr.status===200){toast('图片已保存');$('imageFile').value='';refresh()}else{let e='上传失败';try{const j=JSON.parse(xhr.responseText);if(j.error)e=j.error}catch(_){}toast(e);refresh()}};xhr.onerror=()=>{imageUploading=false;toast('上传失败，检查连接');refresh()};xhr.ontimeout=()=>{imageUploading=false;toast('上传超时，请重试');refresh()};xhr.send(fd)}
 async function deleteImage(){if(!confirm('删除当前图片？'))return;try{const r=await fetch('/api/image/delete',{method:'POST',cache:'no-store'});const j=await r.json();if(!r.ok||!j.ok)throw 0;toast('已删除');refresh()}catch(e){toast('删除失败')}}
+async function deleteImageAll(){if(!confirm('清空全部图片？'))return;try{const r=await fetch('/api/image/delete?all=1',{method:'POST',cache:'no-store'});const j=await r.json();if(!r.ok||!j.ok)throw 0;toast('已清空');refresh()}catch(e){toast('清空失败')}}
 function customPos(e){const r=dcanvas.getBoundingClientRect();let x=(e.clientX-r.left)*240/r.width,y=(e.clientY-r.top)*240/r.height;x=Math.max(0,Math.min(240,x));y=Math.max(0,Math.min(240,y));return{x,y}}
 function redrawCustom(){
   if(customReplayActive)return;
@@ -362,7 +401,7 @@ async function refreshPreview(){
   }catch(e){$('previewState').textContent='预览离线'}
   previewBusy=false
 }
-async function refresh(){try{const r=await fetch('/api/status',{cache:'no-store'});if(!r.ok)throw 0;const j=await r.json();pageModeId=j.modeId;rotation=j.rotation||0;mirror=j.mirror===true;applyRotation();const wasPageCustomMode=pageCustomMode;pageCustomMode=j.modeId===5;if(j.modeId!==5)stopPageCustomReplay();$('locName').textContent=j.locName;$('mem').textContent='在线 · '+Math.round(j.heap/1024)+' KB 空闲';$('online').textContent='在线';$('feedCard').style.display=j.modeId===0?'block':'none';$('locCard').style.display=j.modeId===1?'block':'none';$('gifCard').style.display=j.modeId===3?'block':'none';$('imageCard').style.display=j.modeId===4?'block':'none';$('previewCard').style.display=j.modeId===5?'none':'block';previewActive=j.modeId!==5;$('customCard').style.display=j.modeId===5?'block':'none';if(!gifUploading){$('gifState').textContent=j.gifExists?('已保存 · '+Math.max(1,Math.round(j.gifSize/1024))+' KB'):'未上传';$('gifUploadWrap').style.display=j.gifExists?'none':'block';$('gifDelete').style.display=j.gifExists?'block':'none'}if(!imageUploading){$('imageState').textContent=j.imageExists?('已保存 · '+Math.max(1,Math.round(j.imageSize/1024))+' KB'):'未上传';$('imageUploadWrap').style.display=j.imageExists?'none':'block';$('imageDelete').style.display=j.imageExists?'block':'none'}if(!customUploading){const was=customExists;customExists=j.customExists;customStrokes=j.customStrokes===true;$('customState').textContent=customExists?('已保存 · '+Math.max(1,Math.round(j.customSize/1024))+' KB'):'未保存';if(customExists){if(!savedCustomImage&&!customImageRequested)loadSavedCustom()}else{savedCustomImage=null;customImageRequested=false;customImageError=false;stopPageCustomReplay()}if(!customStrokes&&customReplayActive)stopPageCustomReplay();if(pageCustomMode&&customExists&&customStrokes&&(!wasPageCustomMode||!was))startPageCustomReplay();if(!drawing&&was!==customExists)redrawCustom();updateCustomTools()}$('m0').classList.toggle('on',j.modeId===0);$('m1').classList.toggle('on',j.modeId===1);$('m2').classList.toggle('on',j.modeId===2);$('m3').classList.toggle('on',j.modeId===3);$('m4').classList.toggle('on',j.modeId===4);$('m5').classList.toggle('on',j.modeId===5)}catch(e){$('online').textContent='离线';$('mem').textContent='无法连接设备'}}
+async function refresh(){try{const r=await fetch('/api/status',{cache:'no-store'});if(!r.ok)throw 0;const j=await r.json();pageModeId=j.modeId;rotation=j.rotation||0;mirror=j.mirror===true;applyRotation();const wasPageCustomMode=pageCustomMode;pageCustomMode=j.modeId===5;if(j.modeId!==5)stopPageCustomReplay();$('locName').textContent=j.locName;$('mem').textContent='在线 · '+Math.round(j.heap/1024)+' KB 空闲';$('online').textContent='在线';$('feedCard').style.display=j.modeId===0?'block':'none';$('locCard').style.display=j.modeId===1?'block':'none';$('weatherSimCard').style.display=j.modeId===1?'block':'none';if(j.locNames&&j.locNames.length){$('locListWrap').style.display='block';pageLocRotate=j.locRotate===true;$('locRotateBtn').textContent=pageLocRotate?'关闭轮播':'开启轮播';renderLocList(j.locCount||j.locNames.length,j.locIndex||1,j.locNames)}else{$('locListWrap').style.display='none'}$('gifCard').style.display=j.modeId===3?'block':'none';$('imageCard').style.display=j.modeId===4?'block':'none';$('previewCard').style.display=j.modeId===5?'none':'block';previewActive=j.modeId!==5;$('customCard').style.display=j.modeId===5?'block':'none';if(!gifUploading){$('gifState').textContent=j.gifExists?('已保存 · '+Math.max(1,Math.round(j.gifSize/1024))+' KB'):'未上传';$('gifUploadWrap').style.display=j.gifExists?'none':'block';$('gifDelete').style.display=j.gifExists?'block':'none'}if(!imageUploading){const n=j.imageCount||0,idx=j.imageIndex||0;$('imageState').textContent=n?('已保存 '+n+'/12 张'+(n>1?(' · 第'+idx+'张'):'')):'未上传';$('imageUploadWrap').style.display=n<12?'block':'none';$('imageDelete').style.display=n?'block':'none';$('imageDeleteAll').style.display=n>1?'block':'none'}if(!customUploading){const was=customExists;customExists=j.customExists;customStrokes=j.customStrokes===true;$('customState').textContent=customExists?('已保存 · '+Math.max(1,Math.round(j.customSize/1024))+' KB'):'未保存';if(customExists){if(!savedCustomImage&&!customImageRequested)loadSavedCustom()}else{savedCustomImage=null;customImageRequested=false;customImageError=false;stopPageCustomReplay()}if(!customStrokes&&customReplayActive)stopPageCustomReplay();if(pageCustomMode&&customExists&&customStrokes&&(!wasPageCustomMode||!was))startPageCustomReplay();if(!drawing&&was!==customExists)redrawCustom();updateCustomTools()}$('m0').classList.toggle('on',j.modeId===0);$('m1').classList.toggle('on',j.modeId===1);$('m2').classList.toggle('on',j.modeId===2);$('m3').classList.toggle('on',j.modeId===3);$('m4').classList.toggle('on',j.modeId===4);$('m5').classList.toggle('on',j.modeId===5);$('m6').classList.toggle('on',j.modeId===6);$('m7').classList.toggle('on',j.modeId===7);$('m8').classList.toggle('on',j.modeId===8)}catch(e){$('online').textContent='离线';$('mem').textContent='无法连接设备'}}
 setInterval(refresh,3000);refresh();function previewTick(){refreshPreview().finally(()=>setTimeout(previewTick,500))}setTimeout(previewTick,500);refreshPreview();document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshPreview()});
 </script>
 </body>
