@@ -1,0 +1,8 @@
+RGB灯：WS2812(GPIO48)
+
+1.28寸TFT 圆屏
+#define TFT_SCLK      12
+#define TFT_MOSI      11
+#define TFT_CS         4
+#define TFT_DC        16
+#define TFT_RST       15

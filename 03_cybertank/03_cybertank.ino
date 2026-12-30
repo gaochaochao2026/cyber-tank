@@ -355,6 +355,9 @@ static bool webStarted = false;
 static bool apConfigActive = false;
 static bool staServicesStarted = false;
 static bool wifiRetrySta = false;
+static bool wifiConnecting = false;    // 后台连接中（setup 发起，loop 收尾）
+static uint32_t wifiConnectStart = 0;  // 本轮连接发起时刻
+static bool bootLocateDone = false;    // 开机 IP 定位只做一次
 static uint32_t lastReconnect = 0;
 static uint32_t wifiRebootAt = 0;
 static const char* AP_SSID = "CyberTank-Setup";
@@ -2085,30 +2088,6 @@ static void startPreviewTask() {
 }
 
 // ----------------------------- 网络 -----------------------------
-static void showNetworkInfo(bool ok) {
-  tft.fillScreen(TFT_BLACK);
-  tft.setFont(&fonts::Font2);
-  tft.setTextSize(1);
-  tft.setTextColor(TFT_CYAN, TFT_BLACK);
-  tft.drawCentreString("CYBER TANK", 120, 52, &fonts::Font2);
-  if (ok) {
-    tft.setTextColor(TFT_WHITE, TFT_BLACK);
-    tft.drawCentreString("WiFi OK", 120, 88, &fonts::Font2);
-    String ip = WiFi.localIP().toString();
-    tft.setTextColor(TFT_GREENYELLOW, TFT_BLACK);
-    tft.drawCentreString(ip.c_str(), 120, 122, &fonts::Font2);
-    tft.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
-    tft.drawCentreString("cybertank.local", 120, 150, &fonts::Font2);
-    tft.drawCentreString("open in phone browser", 120, 190, &fonts::Font2);
-  } else {
-    tft.setTextColor(TFT_ORANGE, TFT_BLACK);
-    tft.drawCentreString("WiFi failed", 120, 92, &fonts::Font2);
-    tft.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
-    tft.drawCentreString("offline fish mode", 120, 120, &fonts::Font2);
-  }
-  delay(ok ? 4000 : 2500);
-}
-
 static void handleRoot() {
   server.sendHeader("Cache-Control", "no-store, no-cache, must-revalidate");
   if (WiFi.status() == WL_CONNECTED) {
@@ -2721,7 +2700,8 @@ static void startStaServices() {
   }
   Serial.print("HTTP ready: http://");
   Serial.println(WiFi.localIP());
-  showNetworkInfo(true);
+  // IP 不再整页显示（那会盖住正在播放的鱼缸并阻塞 4 秒），
+  // 需要看 IP 时查串口输出或直接访问 cybertank.local。
 }
 
 static void showSetupInfo() {
@@ -2763,7 +2743,10 @@ static void stopConfigAP() {
   WiFi.mode(WIFI_STA);
 }
 
-static void connectWiFi() {
+// 非阻塞发起 WiFi 连接：只调 WiFi.begin 就返回，不等结果。
+// 连上后的 startWeb/startStaServices 由 loop 的 staConnected 分支处理，
+// 20 秒超时则由 manageWiFiConnect() 开配网热点，全程不阻塞鱼缸渲染。
+static void beginWiFiConnect() {
   if (prefs.getBool("forceSetup", false)) {
     prefs.putBool("forceSetup", false);
     Serial.println("Force setup AP requested");
@@ -2786,28 +2769,36 @@ static void connectWiFi() {
   }
 
   wifiRetrySta = true;
+  wifiConnecting = true;
+  wifiConnectStart = millis();
   rgbLedSet(LED_CONNECTING);
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
   WiFi.setAutoReconnect(true);
   WiFi.begin(ssid.c_str(), pass.c_str());
+  Serial.printf("Connecting WiFi %s in background\n", ssid.c_str());
+}
 
-  Serial.printf("Connecting WiFi %s", ssid.c_str());
-  uint32_t start = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - start < 20000) {
-    delay(300);
-    Serial.print(".");
-  }
-  Serial.println();
-
+// 后台连接的收尾，loop 每圈调用一次：
+//   连上 → 补一次开机 IP 定位（已保存过手动地址则跳过，避免每次开机
+//          用 IP 定位覆盖用户手动选的地址，也省掉一次卡顿的 HTTPS 请求）
+//   20 秒没连上 → 开配网热点，之后靠 loop 现有的 30 秒重连逻辑继续试。
+static void manageWiFiConnect() {
+  if (!wifiConnecting) return;
   if (WiFi.status() == WL_CONNECTED) {
-    Serial.print("WiFi connected, IP=");
-    Serial.println(WiFi.localIP());
-    rgbLedSet(LED_ONLINE);
-    startWeb();
-    startStaServices();
-  } else {
-    Serial.println("WiFi failed, starting setup AP and retrying in background");
+    wifiConnecting = false;
+    if (!bootLocateDone) {
+      bootLocateDone = true;
+      if (!weatherLocationValid) {
+        Serial.println("Resolving province by IP...");
+        locateByIP();
+      }
+    }
+    return;
+  }
+  if (millis() - wifiConnectStart >= 20000) {
+    wifiConnecting = false;
+    Serial.println("WiFi connect timeout, starting setup AP");
     rgbLedSet(LED_OFFLINE);
     startConfigAP();
     lastReconnect = millis();
@@ -2882,20 +2873,18 @@ void setup() {
     Serial.println("FFat mount failed");
   }
 
-  connectWiFi();
-
-  if (WiFi.status() == WL_CONNECTED) {
-    Serial.println("Resolving province by IP...");
-    locateByIP();
-  }
-
   tide::startTank(esp_random() & 65535);
   lastFrame = millis();
   lastReport = millis();
+
+  // 鱼缸已在跑，最后才非阻塞发起 WiFi（loop 里收尾）：
+  // 上电 1~2 秒即可看到画面，不再黑屏等网络。
+  beginWiFiConnect();
 }
 
 void loop() {
   bool staConnected = (WiFi.status() == WL_CONNECTED);
+  manageWiFiConnect();
 
   // RGB 状态灯：绿=已联网，蓝=后台重连中，红=未联网/配网模式
   if (staConnected) rgbLedSet(LED_ONLINE);
