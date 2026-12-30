@@ -122,7 +122,7 @@ static float cyclePos = 0.0f;
 static uint32_t bootMs = 0;
 
 enum { MODE_FISH = 0, MODE_CLOCK = 1, MODE_FIREWORKS = 2, MODE_GIF = 3, MODE_IMAGE = 4, MODE_CUSTOM = 5,
-       MODE_SHARK = 6, MODE_JELLY = 7, MODE_MANTA = 8 };
+       MODE_SHARK = 6, MODE_JELLY = 7, MODE_MANTA = 8, MODE_TURTLE = 9 };
 static int currentMode = MODE_FISH;
 static uint8_t displayRotation = TFT_ROTATION;
 static bool displayMirror = false;
@@ -375,6 +375,7 @@ static const char* modeName(int m) {
   if (m == MODE_SHARK) return "鲨鱼";
   if (m == MODE_JELLY) return "水母";
   if (m == MODE_MANTA) return "蝠鲼";
+  if (m == MODE_TURTLE) return "海龟";
   return "鱼缸";
 }
 
@@ -2225,12 +2226,13 @@ static void handleFeed() {
 
 static void setMode(int m) {
   if (m != MODE_FISH && m != MODE_CLOCK && m != MODE_FIREWORKS && m != MODE_GIF && m != MODE_IMAGE &&
-      m != MODE_CUSTOM && m != MODE_SHARK && m != MODE_JELLY && m != MODE_MANTA) return;
+      m != MODE_CUSTOM && m != MODE_SHARK && m != MODE_JELLY && m != MODE_MANTA && m != MODE_TURTLE) return;
   if (m != MODE_GIF) stopGif();
   bool leavingCustom = (currentMode == MODE_CUSTOM && m != MODE_CUSTOM);
   if (leavingCustom) stopCustomReplay();
   currentMode = m;
-  if (m == MODE_FISH || m == MODE_SHARK || m == MODE_JELLY || m == MODE_MANTA) lastFrame = millis();
+  if (m == MODE_FISH || m == MODE_SHARK || m == MODE_JELLY || m == MODE_MANTA || m == MODE_TURTLE)
+    lastFrame = millis();
   if (m == MODE_CLOCK) lastClockDraw = 0;
   if (m == MODE_FIREWORKS) initFireworks();
   if (m == MODE_GIF) {
@@ -2282,16 +2284,16 @@ static void bootButtonTask(void* parameter) {
   }
 }
 
-// BOOT 循环顺序：鱼缸→鲨鱼→水母→蝠鲼→时间天气→烟花→GIF→图片→自定义
+// BOOT 循环顺序：鱼缸→鲨鱼→水母→海龟→蝠鲼→时间天气→烟花→GIF→图片→自定义
 static void advanceBootMode() {
   static const int kBootCycle[] = {
-      MODE_FISH, MODE_SHARK, MODE_JELLY, MODE_MANTA,
+      MODE_FISH, MODE_SHARK, MODE_JELLY, MODE_TURTLE, MODE_MANTA,
       MODE_CLOCK, MODE_FIREWORKS, MODE_GIF, MODE_IMAGE, MODE_CUSTOM};
   int idx = 0;
-  for (int i = 0; i < 9; ++i) {
+  for (int i = 0; i < 10; ++i) {
     if (kBootCycle[i] == currentMode) { idx = i; break; }
   }
-  setMode(kBootCycle[(idx + 1) % 9]);
+  setMode(kBootCycle[(idx + 1) % 10]);
   Serial.printf("BOOT: mode %d\n", currentMode);
 }
 
@@ -2336,7 +2338,7 @@ static void handleMode() {
   }
   int m = server.arg("m").toInt();
   if (m != MODE_FISH && m != MODE_CLOCK && m != MODE_FIREWORKS && m != MODE_GIF && m != MODE_IMAGE &&
-      m != MODE_CUSTOM && m != MODE_SHARK && m != MODE_JELLY && m != MODE_MANTA) {
+      m != MODE_CUSTOM && m != MODE_SHARK && m != MODE_JELLY && m != MODE_MANTA && m != MODE_TURTLE) {
     server.send(400, "application/json", "{\"error\":\"bad mode\"}");
     return;
   }
@@ -2953,8 +2955,9 @@ void loop() {
     return;
   }
 
-  // 鲨鱼 / 水母 / 蝠鲼单独动态展示（来自 02_aquarium 的场景）。
-  if (currentMode == MODE_SHARK || currentMode == MODE_JELLY || currentMode == MODE_MANTA) {
+  // 鲨鱼 / 水母 / 海龟 / 蝠鲼单独动态展示（海龟为光绘新作，其余来自 02_aquarium）。
+  if (currentMode == MODE_SHARK || currentMode == MODE_JELLY || currentMode == MODE_MANTA ||
+      currentMode == MODE_TURTLE) {
     uint32_t now = millis();
     uint32_t dt = now - lastFrame;
     if (dt < 33) {
@@ -2968,7 +2971,9 @@ void loop() {
     cyclePos += step / 24000.0f;
     if (cyclePos >= 1.0f) cyclePos -= 1.0f;
 
-    int ray = (currentMode == MODE_SHARK) ? 4 : (currentMode == MODE_JELLY) ? 0 : 1;
+    int ray = (currentMode == MODE_SHARK) ? 4
+            : (currentMode == MODE_JELLY) ? 0
+            : (currentMode == MODE_TURTLE) ? 3 : 1;
     tide::render(ray, cyclePos);
     for (int i = 0; i < 240 * 240; ++i) {
       frame[i] = tide::colors[tide::light[i]];

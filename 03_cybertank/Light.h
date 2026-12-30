@@ -16,9 +16,11 @@ inline int ramp(int a, int b, int u) {
 inline void palette(int ray) {
   for (int i=0; i<256; ++i) {
     int u=i&63;
-    int a=ray ? 0x052858 : 0x271561;
-    int b=ray ? 0x087bc8 : 0x9640e8;
-    int c=ray ? 0x21f5de : 0xff72bb;
+    // ray==2 为海龟的暖褐调：深褐→赭石→奶油（参考照片的龟甲配色）。
+    int a,b,c;
+    if(ray==2){ a=0x3d2212; b=0xb86a28; c=0xffd28a; }
+    else if(ray){ a=0x052858; b=0x087bc8; c=0x21f5de; }
+    else { a=0x271561; b=0x9640e8; c=0xff72bb; }
     int lo=i<64 ? 0 : i<128 ? a : i<192 ? b : c;
     int hi=i<64 ? a : i<128 ? b : i<192 ? c : 0xffffff;
     int r=ramp(lo>>16,hi>>16,u);

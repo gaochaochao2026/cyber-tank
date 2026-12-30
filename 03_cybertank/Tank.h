@@ -2,6 +2,7 @@
 #include "Habitat.h"
 #include "Glider.h"
 #include "Clown.h"
+#include "Turtle.h"
 namespace tide {
 // shared
 inline void moon(int a,float s) {
@@ -47,8 +48,10 @@ inline void moon(int a,float s) {
 inline void tank(float orbit) {
   float p=fmodf(2*orbit,6.2831853f);
   habitat(p);
-  // 蝠鲼在鱼缸最深处巡游（缩小到 0.6 倍），鲨鱼在水母身后、小丑鱼之下。
+  // 蝠鲼在鱼缸最深处巡游（缩小到 0.6 倍）；海龟缩小到 0.55 倍在左上水域
+  // 缓慢划水（比蝠鲼靠前一层）；鲨鱼在水母身后、小丑鱼之下。
   ink=1; manta(p, 0.6f);
+  ink=1; turtle(p, .55f, -34, -46);
   ink=2; moon(1,.79f);
   ink=1; shark();
   ink=3;
