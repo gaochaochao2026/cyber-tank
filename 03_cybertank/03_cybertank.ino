@@ -49,17 +49,18 @@
 #define TFT_ROTATION   0
 #define TFT_OFFSET_Y   0
 
-// 板载 RGB 状态灯（WS2812，GPIO48）：红=未联网，蓝=联网中，绿=联网成功
+// 板载 RGB 状态灯（WS2812，GPIO48）：红=未联网，蓝=联网中，联机成功后熄灭省电
 #define RGB_LED_PIN 48
 static const uint8_t RGB_LED_LEVEL = 40;  // 亮度 0~255，取低值省电
-static uint8_t rgbLedState = 0xFF;        // 0=红 1=蓝 2=绿，0xFF=尚未点亮
+static uint8_t rgbLedState = 0xFF;        // 0=红 1=蓝 2=灭(联机成功)，0xFF=尚未点亮
 enum { LED_OFFLINE = 0, LED_CONNECTING = 1, LED_ONLINE = 2 };
 
 static void rgbLedSet(uint8_t state) {
   if (state == rgbLedState) return;
   rgbLedState = state;
+  // 联机成功（LED_ONLINE）不再绿色常亮，直接熄灭：断网时红灯会再次亮起提示
   static const uint8_t kColors[3][3] = {
-      {255, 0, 0}, {0, 0, 255}, {0, 255, 0},
+      {255, 0, 0}, {0, 0, 255}, {0, 0, 0},
   };
   const uint8_t* c = kColors[state];
   neopixelWrite(RGB_LED_PIN,
@@ -2775,7 +2776,9 @@ static void beginWiFiConnect() {
   wifiConnectStart = millis();
   rgbLedSet(LED_CONNECTING);
   WiFi.mode(WIFI_STA);
-  WiFi.setSleep(false);
+  // modem sleep：随路由器 DTIM 间隙休眠射频，平均电流降 ~40-60mA。
+  // Web 服务仍可访问（首包延迟略增），动画不受影响。
+  WiFi.setSleep(true);
   WiFi.setAutoReconnect(true);
   WiFi.begin(ssid.c_str(), pass.c_str());
   Serial.printf("Connecting WiFi %s in background\n", ssid.c_str());
@@ -2888,7 +2891,7 @@ void loop() {
   bool staConnected = (WiFi.status() == WL_CONNECTED);
   manageWiFiConnect();
 
-  // RGB 状态灯：绿=已联网，蓝=后台重连中，红=未联网/配网模式
+  // RGB 状态灯：联机成功后熄灭省电，蓝=后台重连中，红=未联网/配网模式
   if (staConnected) rgbLedSet(LED_ONLINE);
   else if (wifiRetrySta && !apConfigActive) rgbLedSet(LED_CONNECTING);
   else rgbLedSet(LED_OFFLINE);

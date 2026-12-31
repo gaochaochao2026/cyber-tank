@@ -20,7 +20,7 @@ inline void turtleFlipper(float beat, float rootX, float rootY,
   float curl = .5f + .3f * fabsf(sweep);
   float prevX = rootX, prevY = rootY, prevW = 2.2f, tipX = rootX, tipY = rootY;
   for (int j = 1; j <= 15; ++j) {
-    float t = j / 15.f;
+    float t = j / 15.f;-
     float a = a0 - curl * t * t;
     float c = cosf(a), s = sinf(a);
     float x = rootX + len * t * c;
